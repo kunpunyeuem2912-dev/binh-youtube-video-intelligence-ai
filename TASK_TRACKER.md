@@ -199,7 +199,7 @@ Bảng ở mục 6 ghi nhận các vòng kiểm chứng trước. Sau vòng audi
 | Docker build + chạy | `docker compose build` + `docker compose up -d` | ✅ api/worker/db `healthy`, `alembic_version=0005`, `/api/v1/health` 200, đăng ký/đăng nhập/`/me` OK |
 | Bandit | `bandit -r backend/app -ll` | ✅ 0 phát hiện (2 `#nosec B105` cho enum, đã giải thích) |
 | pip-audit | `pip-audit -r backend/requirements.txt` | ✅ 0 CVE |
-| CI | GitHub Actions trên PR #1 | xem mục 9 (cập nhật sau khi push) |
+| CI | GitHub Actions run [50236751414](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50236751414) trên `683b84d` | ✅ 4/4 job success: Backend `161 passed in 37.86s`, Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks) |
 
 ### 8.1 Lỗi phát hiện trong audit (chi tiết ở `SECURITY_PLAN.md` §17)
 
