@@ -39,7 +39,7 @@
 | T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | done | T1-06 | `core/rate_limit.py` (in-process) + `services/usage.py`: 10.000 unit YouTube/ngày, 60 lượt/ngày |
 | T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | done | T1-02 | `services/jobs.py` + `app/worker.py`: SKIP LOCKED, backoff luỹ thừa, `--once` để test |
 | T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | done | T1-01 | `docker-compose.yml`, `backend/Dockerfile`, CI ruff + pytest + docs; image và container đã chạy thật |
-| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | done | T1-03, T1-04 | 47 test xanh trên PostgreSQL thật: 12 test cách ly tenant, 5 test RLS trực tiếp |
+| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | done | T1-03, T1-04 | 67 test xanh trên PostgreSQL thật: 12 cách ly tenant, 5 RLS trực tiếp, 3 migration/ORM, 7 RBAC, 10 gia cố bảo mật |
 | T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | done | T1-06 | `POST /auth/invitations/accept` + `services/tenancy.py`; hash một lần, TTL 7 ngày |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
@@ -128,12 +128,19 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 | Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1598 kiểm tra xanh |
 | Lint | `ruff check backend tests` | ✅ 0 lỗi |
 | Format | `ruff format --check backend tests` | ✅ 55 file đã chuẩn |
-| Test | `python -m pytest` | ✅ 47 passed (unit 15, integration 20, isolation 12) |
+| Test | `python -m pytest` | ✅ 67 passed (unit 17, integration 38, isolation 12) |
+| Migration đảo ngược | test `upgrade head → downgrade base → upgrade head` trên DB riêng | ✅ 18 bảng/16 policy tái tạo đúng |
+| Drift ORM ↔ DB | test so khớp cột + 12 enum với `information_schema`/`pg_enum` | ✅ không lệch |
+| RBAC | test ma trận role viewer/analyst/admin/owner | ✅ 403 đúng chỗ, TOKEN_STALE khi đổi role |
+| Gia cố bảo mật | test token hết hạn/không hợp lệ, cookie flags, audit, rate limit 429, tenant bị ngưng | ✅ 10/10 |
 | Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 16 policy RLS |
 | Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0002` |
 
 ## 7. Việc còn lại trước khi mở P2
 
+- **GitHub Actions chưa chạy**: API trả `total_count: 0` cho runs/workflows; `gh workflow run` báo
+  `404 workflow not found on the default branch`. Cần bật Actions cho repo (Settings → Actions) hoặc merge PR
+  để workflow vào nhánh mặc định rồi chạy lại. Không được coi là CI xanh trước khi thấy run thật.
 - Bật thêm mypy, bandit, pip-audit, gitleaks trong CI (cần thêm dependency; hiện CI chạy ruff + pytest + docs).
 - Rate limit đang in-process (đúng cho 1 instance); khi scale ngang cần Redis — biến `REDIS_URL` đã có sẵn.
 - Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.

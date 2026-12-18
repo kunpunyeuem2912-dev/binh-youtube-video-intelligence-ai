@@ -10,7 +10,8 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 
 - **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
 - Backend chạy thật: FastAPI + 18 bảng ORM + 2 migration (schema, RLS) + auth + tenancy/RBAC + lời mời + quota + worker job.
-- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, 47 test xanh.
+- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, 67 test xanh.
+- **GitHub Actions chưa chạy** (0 run): không được báo CI xanh; xem `TASK_TRACKER.md` §7.
 - **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
 - Google OAuth để kết nối kênh YouTube (phục vụ YouTube Analytics) vẫn nằm trong kế hoạch P1/P2 — **không được xoá**.
 
@@ -61,6 +62,9 @@ python3 tools/check_docs_consistency.py
    vì `WITH CHECK` chỉ cho tenant hoặc user.
 5. Worker claim job theo từng tenant (không dùng role `BYPASSRLS` có thể đăng nhập).
 6. `email-validator` từ chối TLD đặc biệt (`.test`, `.local`) → test dùng `@example.com`.
+7. `set_rls_context()` phải gọi TRƯỚC truy vấn đầu tiên của session; gọi sau `db.get(...)` thì context không có tác dụng
+   (đã từng gây lỗi MEMBERSHIP_INACTIVE, nay có test RBAC bắt được).
+8. Role `app_rw`/`app_auditor` là cấp cluster: migration downgrade cố ý KHÔNG drop role để không phá database khác.
 
 ## 6. Môi trường phát triển hiện tại
 

@@ -140,5 +140,12 @@ def register_user(client):
     return _inner
 
 
+async def admin_connection():
+    """Kết nối superuser tới DB test, dùng cho các kiểm tra ở tầng database."""
+    import asyncpg
+
+    return await asyncpg.connect(f"postgresql://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}")
+
+
 def auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}

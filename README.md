@@ -103,7 +103,7 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 ## Kiểm thử và chất lượng mã
 
 ```bash
-python -m pytest                      # 47 test: unit + integration + isolation (cần PostgreSQL 16)
+python -m pytest                      # 67 test: unit + integration + isolation (cần PostgreSQL 16)
 ruff check backend tests              # lint
 ruff format --check backend tests     # format
 python3 tools/check_docs_consistency.py
@@ -121,7 +121,10 @@ Test dùng PostgreSQL thật (không mock DB): tạo database `byvia_test`, ch�
 | Workspace | `GET/PATCH /tenants/current`, `GET /tenants/current/members`, `PATCH/DELETE /tenants/current/members/{id}`, `POST /tenants/current/invitations`, `DELETE /tenants/current/invitations/{id}` |
 
 Đặc điểm bảo mật đã kiểm chứng bằng test: refresh token rotation + phát hiện dùng lại, cookie httpOnly + CSRF,
-khoá tài khoản sau 5 lần sai, RLS chặn đọc/ghi chéo tenant, `audit_logs` không thể xoá bằng role ứng dụng.
+khoá tài khoản sau 5 lần sai, RLS chặn đọc/ghi chéo tenant, `audit_logs` không thể xoá bằng role ứng dụng,
+token cũ bị vô hiệu khi đổi role (TOKEN_STALE), workspace bị tạm ngưng bị chặn (TENANT_SUSPENDED).
+
+Migration được kiểm tra đảo ngược (`upgrade → downgrade → upgrade`) và so khớp ORM ↔ database (bảng, cột, 12 enum).
 
 ## Kiểm tra tính nhất quán tài liệu
 

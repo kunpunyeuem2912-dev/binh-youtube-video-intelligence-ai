@@ -481,3 +481,8 @@ Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (kh�
   sau khi đổi mật khẩu — không cần bảng riêng, không lệch với 18 bảng ở trên.
 - **Worker** claim job theo từng tenant (đặt `app.tenant_id` rồi `FOR UPDATE SKIP LOCKED`), nên không cần role
   `BYPASSRLS` nào có thể đăng nhập.
+- **Downgrade không drop role**: `app_rw`/`app_auditor` là đối tượng cấp cluster (dùng chung mọi database trên cùng
+  server), nên `0002_rls.downgrade()` chỉ thu hồi policy/quyền trong database hiện tại. Nhờ vậy
+  `upgrade head → downgrade base → upgrade head` chạy được mà không phá database dev/test khác.
+- **Đã kiểm chứng tự động**: migration đảo ngược, không lệch cột giữa ORM và DB, và 12 enum khớp `pg_enum`
+  (`tests/integration/test_migrations.py`).

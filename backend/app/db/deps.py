@@ -16,7 +16,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import get_db, get_session_factory, set_rls_context
-from app.models.identity import Membership
+from app.models.identity import Membership, Tenant
 
 ROLE_RANK = {"viewer": 1, "analyst": 2, "admin": 3, "owner": 4}
 
@@ -27,7 +27,6 @@ class Principal:
     tenant_id: uuid.UUID
     role: str
     jti: str
-    email: str | None = None
 
     @property
     def rank(self) -> int:
@@ -61,7 +60,12 @@ async def get_principal(
     except (KeyError, ValueError) as exc:
         raise UnauthorizedError("Token không hợp lệ.", code="TOKEN_INVALID") from exc
 
-    set_rls_context(db, user_id=user_id)
+    # Context phải được đặt TRƯỚC truy vấn đầu tiên: RLS chỉ áp dụng ở after_begin.
+    set_rls_context(db, tenant_id=tenant_id, user_id=user_id)
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None or tenant.status != "active":
+        raise ForbiddenError("Workspace đã bị tạm ngưng.", code="TENANT_SUSPENDED")
+
     membership = (
         await db.execute(
             select(Membership).where(

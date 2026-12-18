@@ -1,5 +1,10 @@
 """RLS đa tenant: role ứng dụng, policy cách ly và trigger updated_at.
 
+Role `app_rw`/`app_auditor` là đối tượng cấp cluster (dùng chung mọi database), nên
+downgrade chỉ thu hồi quyền và policy trong database hiện tại — KHÔNG drop role,
+tránh làm hỏng database khác trên cùng cluster (dev/test/prod chung server).
+
+
 Revision ID: 0002
 Revises: 0001
 """
@@ -76,12 +81,9 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_rw")
     op.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_rw")
     op.execute(
-        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw"
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_rw"
     )
-    op.execute(
-        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_rw"
-    )
+    op.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_rw")
     op.execute("REVOKE DELETE ON audit_logs FROM app_rw")
 
     for table in TENANT_TABLES:
@@ -93,8 +95,7 @@ def upgrade() -> None:
             with_check = f"({TENANT_MATCH} OR tenant_id IS NULL)"
         elif table == "invitations":
             using = (
-                f"({TENANT_MATCH} OR token_hash = "
-                "nullif(current_setting('app.invitation_token', true), ''))"
+                f"({TENANT_MATCH} OR token_hash = nullif(current_setting('app.invitation_token', true), ''))"
             )
             with_check = TENANT_MATCH
         elif table == "memberships":
@@ -135,7 +136,8 @@ def downgrade() -> None:
     for table in TENANT_TABLES:
         op.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {table}")
         op.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+    op.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM app_rw")
+    op.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM app_rw")
     op.execute("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM app_rw")
+    op.execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM app_rw")
     op.execute("REVOKE ALL ON SCHEMA public FROM app_rw")
-    op.execute("DROP ROLE IF EXISTS app_auditor")
-    op.execute("DROP ROLE IF EXISTS app_rw")

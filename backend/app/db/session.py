@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import event, text
@@ -124,12 +124,6 @@ async def session_scope(
         except Exception:
             await session.rollback()
             raise
-
-
-@contextmanager
-def sync_session_info(session: Session, **context: str) -> Iterator[Session]:
-    session.info["rls"] = {f"app.{key}": value for key, value in context.items()}
-    yield session
 
 
 async def dispose_engine() -> None:

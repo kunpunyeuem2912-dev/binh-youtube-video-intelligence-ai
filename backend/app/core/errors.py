@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -120,6 +121,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         request_id = getattr(request.state, "request_id", "")
+        logging.getLogger("app.error").exception(
+            "http.unhandled",
+            extra={"request_id": request_id, "route": f"{request.method} {request.url.path}"},
+        )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=error_body("INTERNAL_ERROR", "Đã có lỗi xảy ra.", request_id),
