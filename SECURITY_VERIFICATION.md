@@ -1,7 +1,7 @@
 # Xác minh bảo mật cuối — PR #1
 
 **Ngày:** 2026-12-18 · **Nhánh:** `phase-1-backend-foundation` · **Base:** `main` @ `f688264`
-**Commit được xác minh:** `6be76d0` + thay đổi của vòng xác minh này (xem §9)
+**Commit được xác minh:** `4808c60` (dựa trên `6be76d0`)
 **Môi trường:** PostgreSQL 16.16, Python 3.12.16 (image) / 3.13.15 (venv test), Docker Compose, Linux x86_64, không GPU
 **Trạng thái PR #1:** **OPEN, chưa merge** (`mergedAt = null`). Phase 2 (frontend + 10 AI Agent) **chưa bắt đầu**.
 
@@ -232,7 +232,7 @@ dữ liệu giữ nguyên, policy/hàm được khôi phục đúng.
 | Run | Commit | Kết quả |
 |---|---|---|
 | [50266631281](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266631281) | `6be76d0` | 4/4 job success |
-| Run của vòng xác minh này | commit cuối của nhánh | xem mục "Trạng thái CI" trong PR #1 |
+| [50270963825](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50270963825) | `4808c60` | 4/4 job success — Backend `232 passed in 28.29s`, Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks) |
 
 **Sự cố thật gặp trong vòng này:** chạy `pytest` đặt lại mật khẩu role cấp cluster (`F-8`), làm `api`/`worker` mất
 kết nối (`password authentication failed for user "app_rw"`). Khắc phục bằng `sudo bash tools/align_db_role_passwords.sh`

@@ -253,7 +253,7 @@ Xác minh bảo mật cuối (2026-12-18) — chi tiết và bảng PASS/FAIL: `
 | Role & owner | thuộc tính role, `SET ROLE` 16 tổ hợp, `pg_auth_members`, chủ bảng, `BYPASSRLS` | ✅ không role ứng dụng nào có BYPASSRLS; 16/16 `SET ROLE` bị từ chối |
 | Migration | DB trống `0001→0006`; DB có dữ liệu `0005→0006` | ✅ 20 bảng, 19 FORCE RLS, 25 policy; dữ liệu giữ nguyên |
 | Secret | gitleaks `--log-opts=--all`, grep pattern, log container, `ls -a /app` | ✅ 13 commit no leaks; 0 hit; image không có `.env` |
-| Build + CI | `docker compose build`, `/health/ready`, GitHub Actions | ✅ 4/4 job xanh, `migrations: 0006` |
+| Build + CI | `docker compose build`, `/health/ready`, GitHub Actions run [50270963825](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50270963825) trên `4808c60` | ✅ 4/4 job xanh (`232 passed in 28.29s`), `migrations: 0006` |
 | Test cách ly mới | `pytest tests/isolation` | ✅ 80 test (thêm 39 test vòng 2) |
 | Migration | `alembic upgrade head` (DB trắng) + `downgrade 0005`/`upgrade head` (DB có dữ liệu) | ✅ `0001 → 0006`, dữ liệu giữ nguyên |
 | Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |
