@@ -188,6 +188,24 @@ docker compose up -d --build
 
 Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumbnail/cta/strategist), Phase 5 = `thumbnail_expert`, `cta_engagement`, `content_strategist`, Phase 6 = `retention_analyst`, `analytics_detective`, `competitor_intelligence`.
 
+## 8b. Storage, khoá phụ thuộc và backup (Phase 5)
+
+- `StorageBackend` có 2 adapter thật: `LocalStorageBackend`, `S3StorageBackend` (boto3, SSE `AES256`, retry 3).
+  Object luôn nằm dưới `tenants/<tenant_id>/`; `_check_key` từ chối key ngoài tiền tố này.
+- `exists()` chỉ trả `False` khi S3 trả 404. Lỗi quyền/mạng phải ném `StorageError` → API `503 STORAGE_UNAVAILABLE`,
+  không được giả làm "chưa có báo cáo" (`404`).
+- Backup/restore: `app/services/storage_backup.py` + `tools/backup_storage.py`, `tools/restore_storage.py`.
+  Backup 0 object mặc định là **lỗi** (exit 2) vì đó thường là trỏ nhầm `STORAGE_LOCAL_DIR`.
+- Docker: volume `byvia_storage` mount `/app/var/storage` cho **cả** api và worker (báo cáo worker ghi phải đọc được từ API).
+  Backup volume từ host: `sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data python3 tools/backup_storage.py --dest ...`.
+- Phụ thuộc: `backend/requirements*.lock` là nguồn cài đặt (Dockerfile + CI). Regenerate **phải có `--no-header`**,
+  nếu không header chứa chính lệnh compile làm `diff` trong CI luôn lệch:
+  `uv pip compile backend/requirements.txt --python-version 3.12 --no-header -o backend/requirements.lock`.
+- S3 thật khi test: `docker compose --profile s3 up -d s3mock` rồi đặt `TEST_S3_ENDPOINT=http://127.0.0.1:9090`.
+  CI chạy sẵn service này nên test S3 không bị skip.
+- Chạy `pytest` xong thì role DB bị đặt lại mật khẩu test: phải chạy `sudo .venv/bin/python tools/repair_dev_credentials.py`
+  rồi `docker compose restart api worker` trước khi kiểm tra stack.
+
 ## 9. Việc cần làm tiếp
 
 Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,

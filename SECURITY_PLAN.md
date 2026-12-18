@@ -532,7 +532,7 @@ Backup rỗng là **lỗi cấu hình**, không phải "storage trống": `backu
 | Backup/restore qua S3 thật | 3 object → backup → xoá hết → `restored: 3, ok: true`, nội dung đọc lại đúng |
 | CLI trên volume Docker thật | `backup_storage.py` đọc volume `byvia_storage` → 2 object, `ok: true`; `restore_storage.py` → `restored: 2` |
 | CLI chặn backup rỗng | Chạy sai `STORAGE_LOCAL_DIR` → exit 2 kèm thông điệp chỉ đúng biến cần kiểm tra |
-| CI | service `s3mock` trong job backend → test S3 **chạy thật trong CI**, không bị skip |
+| CI | service `s3mock` trong job backend → test S3 **chạy thật trong CI**: run [50354798827](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50354798827) `297 passed, 0 skipped` |
 
 ### 21.4 Khoá phụ thuộc (dependency lock)
 

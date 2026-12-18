@@ -420,6 +420,7 @@ Bằng chứng (`tests/integration/test_stale_sweeper.py`, DB thật):
 | Quay lại local backend | `STORAGE_BACKEND=local` → báo cáo 6.466 ký tự, file nằm ở `var/storage/tenants/...` |
 | CLI trên volume Docker | `tools/backup_storage.py` đọc volume `byvia_storage` → 2 object `ok: true`; `tools/restore_storage.py` → `restored: 2` |
 | Chặn "backup rỗng" | Trỏ sai `STORAGE_LOCAL_DIR` → CLI exit 2 + thông điệp chỉ biến cần kiểm tra (test `test_backup_refuses_empty_storage`) |
+| CI | run [50354798827](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50354798827): **297 passed, 0 skipped** (S3 test chạy thật với service `s3mock`, Redis test chạy thật) — 4/4 job xanh |
 
 ### 14.3 Rủi ro còn lại
 
