@@ -46,6 +46,12 @@ class Settings(BaseSettings):
 
     EMAIL_BACKEND: str = "console"
     EMAIL_FROM: str = "no-reply@localhost"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_SECURITY: str = "starttls"  # starttls | ssl | none (none chỉ dùng cho SMTP nội bộ/test)
+    SMTP_TIMEOUT_SECONDS: int = 10
     STORAGE_S3_BUCKET: str = ""
     STORAGE_S3_REGION: str = ""
     STORAGE_S3_ENDPOINT: str = ""
@@ -56,6 +62,19 @@ class Settings(BaseSettings):
 
     STORAGE_BACKEND: str = "local"
     STORAGE_LOCAL_DIR: str = "./var/storage"
+    STORAGE_HEALTH_CACHE_SECONDS: int = 15
+
+    BACKUP_ENABLED: bool = False
+    BACKUP_INTERVAL_HOURS: int = 24
+    BACKUP_DESTINATION: str = ""
+    BACKUP_WORK_DIR: str = "./var/backups"
+    BACKUP_RETENTION_DAYS: int = 14
+    BACKUP_ALERT_EMAIL: str = ""
+    BACKUP_S3_REGION: str = ""
+    BACKUP_S3_ENDPOINT: str = ""
+    BACKUP_S3_ACCESS_KEY: str = ""
+    BACKUP_S3_SECRET_KEY: str = ""
+    BACKUP_S3_SSE: str = "AES256"
     MAX_UPLOAD_MB: int = 25
 
     RATE_LIMIT_PER_MINUTE: int = 120
@@ -114,6 +133,16 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
 
     @property
+    def backup_destination_kind(self) -> str:
+        """`s3` cho `s3://bucket/prefix`, `file` cho đường dẫn đĩa (kể cả `file://`)."""
+        value = self.BACKUP_DESTINATION.strip()
+        if value.lower().startswith("s3://"):
+            return "s3"
+        if value:
+            return "file"
+        return ""
+
+    @property
     def max_upload_bytes(self) -> int:
         return self.MAX_UPLOAD_MB * 1024 * 1024
 
@@ -147,6 +176,24 @@ class Settings(BaseSettings):
                 )
         if self.RLS_CONTEXT_TTL_SECONDS < 30:
             problems.append("RLS_CONTEXT_TTL_SECONDS phải >= 30 giây")
+        if self.BACKUP_ENABLED:
+            if not self.BACKUP_DESTINATION.strip():
+                problems.append("BACKUP_ENABLED=true nhưng BACKUP_DESTINATION rỗng")
+            if self.backup_destination_kind == "s3" and not self.BACKUP_DESTINATION.strip().split("/")[2:3]:
+                problems.append("BACKUP_DESTINATION dạng s3:// phải có tên bucket")
+            if self.BACKUP_RETENTION_DAYS < 1:
+                problems.append("BACKUP_RETENTION_DAYS phải >= 1")
+        if self.EMAIL_BACKEND.lower() == "smtp":
+            if not self.SMTP_HOST.strip():
+                problems.append("EMAIL_BACKEND=smtp nhưng SMTP_HOST rỗng")
+            if self.SMTP_SECURITY.lower() not in {"starttls", "ssl", "none"}:
+                problems.append("SMTP_SECURITY phải là starttls, ssl hoặc none")
+            if self.is_production and self.SMTP_SECURITY.lower() == "none":
+                problems.append(
+                    "SMTP_SECURITY=none không được dùng ở production (thông tin đăng nhập đi dạng rõ)"
+                )
+        if self.STORAGE_HEALTH_CACHE_SECONDS < 0:
+            problems.append("STORAGE_HEALTH_CACHE_SECONDS không được âm")
         if problems:
             raise RuntimeError("Cấu hình không hợp lệ: " + "; ".join(problems))
 

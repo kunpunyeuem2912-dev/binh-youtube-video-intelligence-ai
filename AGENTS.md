@@ -206,6 +206,24 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
 - Chạy `pytest` xong thì role DB bị đặt lại mật khẩu test: phải chạy `sudo .venv/bin/python tools/repair_dev_credentials.py`
   rồi `docker compose restart api worker` trước khi kiểm tra stack.
 
+## 8c. Backup tự động, cảnh báo và readiness (Phase 5 — vòng 7)
+
+- `python -m app.backup_worker` (thường trực, `BACKUP_INTERVAL_HOURS`) hoặc `--once` (cron ngoài).
+  `BACKUP_ENABLED=false` → log `backup.disabled` và **chờ**, không thoát (tránh restart loop của compose).
+- Đích ngoài: `BACKUP_DESTINATION=file:///backup` hoặc `s3://bucket/prefix` (credential riêng `BACKUP_S3_*`, SSE `BACKUP_S3_SSE`).
+  Retention `BACKUP_RETENTION_DAYS`; advisory lock Postgres `BACKUP_LOCK_ID` chống chạy chồng.
+- Bind mount `./backups-offsite` phải `chown 10001:10001` vì container chạy uid 10001; image đã tạo `/app/var/backups`
+  thuộc `appuser` để named volume mới không bị root sở hữu.
+- Cảnh báo lỗi: `BACKUP_ALERT_EMAIL` + `EMAIL_BACKEND=smtp` (`SMTP_*`, `SMTP_SECURITY=starttls|ssl`; `none` bị chặn ở production).
+- `GET /health/ready` trả `storage` + `storage_detail`, probe thật (`head_bucket`/ghi thử), cache `STORAGE_HEALTH_CACHE_SECONDS`.
+  `NoSuchBucket` → "chưa tồn tại"; AccessDenied → "không có quyền".
+- **Bẫy đã gặp**: `fileConfig` của Alembic mặc định `disable_existing_loggers=True` → chạy migration trong cùng process
+  (pytest, service `migrate`) làm câm mọi logger `app.*`. `backend/migrations/env.py` đã đặt `disable_existing_loggers=False`;
+  đừng bỏ khi sửa env.py. Test hồi quy: `test_migrations_do_not_disable_app_loggers`.
+- Test mới: `tests/integration/test_backup_scheduler.py`, `test_storage_readiness.py`, `test_smtp_email.py`
+  (SMTP server thật trong thread, parse MIME bằng `message_from_bytes`). Log capture phải gắn handler trực tiếp vào
+  logger `app.*` (`capture_logs`) vì `configure_logging` thay handler root nên `caplog` không bắt được.
+
 ## 9. Việc cần làm tiếp
 
 Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,

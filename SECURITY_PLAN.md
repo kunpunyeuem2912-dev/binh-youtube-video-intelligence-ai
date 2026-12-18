@@ -234,8 +234,26 @@ Quy tắc:
 | STORAGE_S3_SECRET_KEY | Secret key S3 (để trống ở `.env.example`) | yes |
 | STORAGE_S3_SSE | Thuật toán mã hoá khi ghi object (`AES256`; rỗng = tắt) | no |
 | STORAGE_S3_TIMEOUT_SECONDS | Timeout kết nối/đọc S3, có retry 3 lần | no |
-| EMAIL_BACKEND | console (Phase 1) hoặc provider gửi thật ở giai đoạn sau | no |
+| STORAGE_HEALTH_CACHE_SECONDS | Cache kết quả probe storage trong `/health/ready` (0 = luôn probe) | no |
+| EMAIL_BACKEND | console (dev) hoặc smtp (gửi thật) | no |
 | EMAIL_FROM | Địa chỉ gửi mặc định | no |
+| SMTP_HOST | SMTP server khi `EMAIL_BACKEND=smtp` | no |
+| SMTP_PORT | Cổng SMTP (587 cho starttls, 465 cho ssl) | no |
+| SMTP_USERNAME | Tài khoản SMTP (để trống nếu server nội bộ không cần auth) | yes |
+| SMTP_PASSWORD | Mật khẩu SMTP (để trống ở `.env.example`) | yes |
+| SMTP_SECURITY | starttls (mặc định) hoặc ssl; `none` bị chặn ở production | no |
+| SMTP_TIMEOUT_SECONDS | Timeout gửi email | no |
+| BACKUP_ENABLED | `true` = service backup chạy scheduler định kỳ | no |
+| BACKUP_INTERVAL_HOURS | Khoảng cách giữa hai lượt backup | no |
+| BACKUP_DESTINATION | Đích ngoài máy chính: `file:///backup` hoặc `s3://bucket/prefix` | no |
+| BACKUP_WORK_DIR | Thư mục tạm chứa bản backup trước khi đẩy đi | no |
+| BACKUP_RETENTION_DAYS | Số ngày giữ bản backup cũ trước khi dọn | no |
+| BACKUP_ALERT_EMAIL | Email nhận cảnh báo khi backup thất bại (rỗng = chỉ ghi log) | no |
+| BACKUP_S3_REGION | Region của bucket backup (tài khoản riêng) | no |
+| BACKUP_S3_ENDPOINT | Endpoint bucket backup (R2/MinIO) | no |
+| BACKUP_S3_ACCESS_KEY | Access key bucket backup (để trống ở `.env.example`) | yes |
+| BACKUP_S3_SECRET_KEY | Secret key bucket backup (để trống ở `.env.example`) | yes |
+| BACKUP_S3_SSE | Mã hoá object khi đẩy backup (`AES256`; rỗng = tắt) | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |
@@ -553,7 +571,56 @@ uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header -o
 
 | ID | Rủi ro | Mức | Trạng thái |
 |---|---|---|---|
-| P5-R1 | Backup đang là "kéo về đĩa local"; chưa đẩy sang nơi khác (S3 khác bucket, máy khác) | Trung bình | ⬜ cần lịch cron + đích ngoài máy khi lên production |
+| P5-R1 | ~~Backup đang là "kéo về đĩa local"; chưa đẩy sang nơi khác~~ | Trung bình | ✅ đóng ở §22 (scheduler + đích ngoài) |
 | P5-R2 | Chưa có versioning/lifecycle trên bucket (xóa nhầm object là mất) | Trung bình | ⬜ bật bucket versioning khi tạo bucket thật |
 | P5-R3 | SSE dùng khoá do backend quản lý (SSE-S3); chưa dùng SSE-KMS/CMK của khách | Thấp | ⬜ cân nhắc khi có khách yêu cầu |
 | P5-R4 | Backup chưa được diễn tập theo lịch (chỉ chạy trong test) | Thấp | ⬜ đưa vào checklist vận hành hằng tháng |
+
+## 22. Vòng 7 — Backup tự động ra đích ngoài, cảnh báo thất bại, readiness kiểm storage (2026-12-18)
+
+### 22.1 Kiểm soát backup tự động
+
+| Kiểm soát | Cách làm | Bằng chứng |
+|---|---|---|
+| Đích ngoài máy chính | `BACKUP_DESTINATION` chỉ nhận `file://` (ổ/NFS) hoặc `s3://bucket/prefix`; đích là bucket/tài khoản riêng với credential `BACKUP_S3_*` | `test_backup_pushes_verifiable_copy_to_external_directory`, `test_backup_to_s3_destination_and_prune` |
+| Không chạy chồng | Advisory lock Postgres `BACKUP_LOCK_ID` giữ suốt lượt chạy; lượt thứ hai trả `skipped` | `test_backup_skips_when_another_instance_holds_lock` |
+| Toàn vẹn trước khi đẩy | `manifest.json` + SHA-256; `verify_backup()` chạy lại trước khi push, sai lệch → `failed` | `test_backup_pushes_verifiable_copy_to_external_directory`, `test_external_copy_can_restore_after_primary_storage_loss` |
+| Mã hoá bản trên S3 | `BACKUP_S3_SSE` (mặc định `AES256`) áp cho mọi object đẩy lên | E2E container: `head_object` trả `ServerSideEncryption=AES256` |
+| Không backup rỗng | 0 object → `StorageError` thay vì đẩy bản rỗng | `test_backup_refuses_empty_storage` (vòng 6) |
+| Retention | Xoá run cũ hơn `BACKUP_RETENTION_DAYS`, danh sách trả trong `removed_runs` | `test_backup_prunes_runs_older_than_retention`, E2E `PRUNED` |
+| Nhật ký | Log JSON `backup.ok`/`backup.failed`/`backup.skipped` + `last_status.json` trong `BACKUP_WORK_DIR` | E2E container log, `test_backup_failure_sends_alert_email` |
+| Cảnh báo thất bại | Email tới `BACKUP_ALERT_EMAIL` qua `SMTPSender` thật; không cấu hình → log `backup.alert_skipped` | `test_smtp_sender_delivers_alert_message`, `test_backup_without_alert_email_still_logs_failure` |
+| Lỗi bucket rõ nghĩa | `NoSuchBucket` → "bucket backup 'x' chưa tồn tại"; AccessDenied → "không có quyền" | `test_backup_to_missing_bucket_reports_clear_error`, `test_s3_write_error_explains_missing_bucket` |
+| SMTP an toàn | `SMTP_SECURITY=none` bị **từ chối** ở `APP_ENV=production`; thiếu `SMTP_HOST` cũng bị từ chối | `test_smtp_security_none_rejected_in_production`, `test_smtp_config_requires_host` |
+| Quyền thư mục | Image tạo `/app/var/backups` thuộc `appuser` (uid 10001); thư mục bind-mount phải `chown 10001:10001` | E2E: lỗi `Permission denied` trước khi sửa, `backup.ok` sau khi sửa |
+| Không tự thoát khi tắt | `BACKUP_ENABLED=false` → log `backup.disabled` và container chờ (tránh restart loop của `restart: unless-stopped`) | E2E container |
+
+### 22.2 Readiness kiểm storage (P5-R5)
+
+`GET /api/v1/health/ready` giờ trả thêm `storage` và `storage_detail`:
+
+| Trường hợp | Phản hồi |
+|---|---|
+| Storage bình thường | `200 {"status":"ok","database":"ok","migrations":"0009","storage":"ok","storage_detail":null}` |
+| Bucket thiếu (S3) | `503 {"status":"error","storage":"error","storage_detail":"bucket … chưa tồn tại"}` |
+| Thư mục local không tạo/ghi được | `503` + `storage_detail` nêu đường dẫn |
+| DB lỗi | `503` với `database: "error"` (storage vẫn được probe) |
+
+- Probe thật: `head_bucket` (S3) hoặc `mkdir`+ghi/xoá file thử (local) — không chỉ kiểm "đã cấu hình".
+- Cache TTL `STORAGE_HEALTH_CACHE_SECONDS` (mặc định 15s) để health check của load balancer không tạo tải lên S3.
+- Lỗi storage **không** bị hạ cấp thành cảnh báo: readiness trả `503` để orchestrator ngừng đẩy traffic.
+
+### 22.3 Runbook khi nhận cảnh báo backup thất bại
+
+1. Đọc log JSON của container `backup` (`backup.failed` có `run_id`, `error`, `destination`) hoặc `last_status.json`.
+2. Phân loại theo thông điệp:
+   - `bucket backup '<x>' chưa tồn tại` → tạo bucket hoặc sửa `BACKUP_DESTINATION`.
+   - `không có quyền` / `AccessDenied` → kiểm tra `BACKUP_S3_ACCESS_KEY`/`SECRET`, bucket policy.
+   - `BACKUP_DESTINATION rỗng` → chưa cấu hình đích ngoài; backup chưa đạt yêu cầu P5-R1.
+   - `Permission denied` với `file://` → `chown 10001:10001 <thư mục>`.
+   - `không có object nào dưới 'tenants/'` → trỏ sai `STORAGE_BACKEND`/`STORAGE_LOCAL_DIR`.
+3. Chạy lại một lượt và xác nhận `ok`:
+   `docker compose --profile backup run --rm backup python -m app.backup_worker --once`
+4. Diễn tập phục hồi từ chính bản vừa đẩy:
+   `python3 tools/restore_storage.py --src <đích>/<run_id> --verify-only`
+5. Nếu backup hỏng quá 2×`BACKUP_INTERVAL_HOURS`, coi là sự cố dữ liệu: thông báo khách và kiểm tra dung lượng/credential.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Protocol
@@ -15,6 +16,8 @@ from typing import Any, Protocol
 from app.core.config import Settings
 
 SAFE_KEY = re.compile(r"^[A-Za-z0-9._/-]+$")
+
+_HEALTH_CACHE: dict[str, tuple[float, bool, str]] = {}
 
 
 class StorageError(Exception):
@@ -27,6 +30,7 @@ class StorageBackend(Protocol):
     async def delete(self, key: str) -> None: ...
     async def exists(self, key: str) -> bool: ...
     async def list(self, prefix: str = "tenants/") -> list[str]: ...
+    async def healthcheck(self) -> None: ...
 
 
 def tenant_key(tenant_id: uuid.UUID, *parts: str) -> str:
@@ -77,6 +81,19 @@ class LocalStorageBackend:
 
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
+
+    async def healthcheck(self) -> None:
+        """Thư mục gốc phải tồn tại và ghi được — nếu không, báo cáo sẽ mất khi worker ghi."""
+
+        def _check() -> None:
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise StorageError(f"không tạo được thư mục storage {self.root}: {exc}") from exc
+            if not os.access(self.root, os.W_OK):
+                raise StorageError(f"thư mục storage không ghi được: {self.root}")
+
+        await asyncio.to_thread(_check)
 
     async def list(self, prefix: str = "tenants/") -> list[str]:
         if not SAFE_KEY.match(prefix) or ".." in prefix:
@@ -151,6 +168,10 @@ class S3StorageBackend:
         try:
             await asyncio.to_thread(client.put_object, Bucket=self.bucket, Key=key, Body=data, **extra)
         except Exception as exc:  # noqa: BLE001 - chuẩn hoá lỗi hạ tầng thành StorageError
+            if _error_code(exc) == "NoSuchBucket":
+                raise StorageError(
+                    f"bucket '{self.bucket}' chưa tồn tại — tạo bucket hoặc kiểm tra STORAGE_S3_BUCKET"
+                ) from exc
             raise StorageError(f"không ghi được object S3: {exc}") from exc
         return key
 
@@ -188,6 +209,25 @@ class S3StorageBackend:
                 return False
             raise StorageError(f"không kiểm tra được object S3: {exc}") from exc
 
+    async def healthcheck(self) -> None:
+        """`head_bucket`: phân biệt rõ bucket thiếu / thiếu quyền / không kết nối được."""
+        client = self._client()
+        try:
+            await asyncio.to_thread(client.head_bucket, Bucket=self.bucket)
+        except Exception as exc:  # noqa: BLE001
+            code = _error_code(exc)
+            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in {"NoSuchBucket", "404", "NotFound"} or status == 404:
+                raise StorageError(
+                    f"bucket '{self.bucket}' chưa tồn tại — tạo bucket hoặc kiểm tra STORAGE_S3_BUCKET"
+                ) from exc
+            denied = {"403", "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"}
+            if code in denied or status == 403:
+                raise StorageError(
+                    f"không có quyền truy cập bucket '{self.bucket}': {code or status}"
+                ) from exc
+            raise StorageError(f"không kiểm tra được bucket '{self.bucket}': {exc}") from exc
+
     async def list(self, prefix: str = "tenants/") -> list[str]:
         if not prefix.startswith("tenants/"):
             raise StorageError("storage prefix S3 phải nằm dưới tenants/")
@@ -204,6 +244,48 @@ class S3StorageBackend:
             return await asyncio.to_thread(_collect)
         except Exception as exc:  # noqa: BLE001
             raise StorageError(f"không liệt kê được object S3: {exc}") from exc
+
+
+def _error_code(exc: Exception) -> str:
+    response = getattr(exc, "response", None) or {}
+    return str(response.get("Error", {}).get("Code", ""))
+
+
+def storage_cache_key(settings: Settings) -> str:
+    if settings.STORAGE_BACKEND.lower() == "s3":
+        return f"s3:{settings.STORAGE_S3_BUCKET}:{settings.STORAGE_S3_ENDPOINT}"
+    return f"local:{Path(settings.STORAGE_LOCAL_DIR).resolve()}"
+
+
+async def storage_health(
+    settings: Settings, *, use_cache: bool = True, now: float | None = None
+) -> tuple[bool, str]:
+    """Kiểm tra storage thật (bucket/thư mục) cho readiness, có cache ngắn.
+
+    Gọi S3 mỗi request probe sẽ tốn tiền và chậm, nên cache `STORAGE_HEALTH_CACHE_SECONDS`.
+    Lỗi luôn trả lý do cụ thể để người vận hành biết phải sửa gì.
+    """
+    key = storage_cache_key(settings)
+    moment = time.monotonic() if now is None else now
+    ttl = settings.STORAGE_HEALTH_CACHE_SECONDS
+    cached = _HEALTH_CACHE.get(key)
+    if use_cache and cached is not None and ttl > 0 and moment - cached[0] < ttl:
+        return cached[1], cached[2]
+    result: tuple[bool, str]
+    try:
+        backend = get_storage(settings)
+        await backend.healthcheck()
+        result = (True, "")
+    except StorageError as exc:
+        result = (False, str(exc))
+    except Exception as exc:  # noqa: BLE001 - probe không được làm sập readiness
+        result = (False, f"storage không khả dụng: {exc}")
+    _HEALTH_CACHE[key] = (moment, result[0], result[1])
+    return result
+
+
+def reset_storage_health_cache() -> None:
+    _HEALTH_CACHE.clear()
 
 
 def get_storage(settings: Settings) -> StorageBackend:

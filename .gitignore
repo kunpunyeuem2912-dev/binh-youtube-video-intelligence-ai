@@ -222,3 +222,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Đích backup ngoài khi chạy compose profile `backup` (không commit dữ liệu)
+backups-offsite/

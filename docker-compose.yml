@@ -154,6 +154,33 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Backup định kỳ ra đích ngoài: `docker compose --profile backup up -d backup`
+  # Đặt BACKUP_ENABLED=true, BACKUP_DESTINATION=file:///backup hoặc s3://bucket/prefix.
+  backup:
+    build: ./backend
+    profiles: ["backup"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.backup_worker"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      MIGRATION_DATABASE_URL: ""
+      BACKUP_WORK_DIR: "/app/var/backups"
+    volumes:
+      # Đọc đúng dữ liệu worker đã ghi (cùng volume) và ghi bản tạm trước khi đẩy đi
+      - storage:/app/var/storage
+      - backups:/app/var/backups
+      # Đích ngoài dạng thư mục (NFS, ổ gắn ngoài): mount vào /backup rồi đặt
+      # BACKUP_DESTINATION=file:///backup trong .env
+      - ./backups-offsite:/backup
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
   storage:
+  backups:

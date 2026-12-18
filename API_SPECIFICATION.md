@@ -71,7 +71,7 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | ID | Method | Path | Auth | Tenant scope | Tables | Mô tả |
 |---|---|---|---|---|---|---|
 | SYS-01 | GET | `/health` | public | none | - | Liveness, không chạm DB |
-| SYS-02 | GET | `/health/ready` | public | none | - | Readiness: DB + cấu hình provider AI |
+| SYS-02 | GET | `/health/ready` | public | none | - | Readiness: DB + migration head + storage thật (S3 `head_bucket` / thư mục local) |
 | SYS-03 | GET | `/meta/limits` | access | current | `usage_ledger` | Giới hạn free tier và quota còn lại |
 | SYS-04 | GET | `/admin/audit-logs` | admin | all (đọc) | `audit_logs` | Nhật ký kiểm toán, chỉ platform admin |
 | AUTH-01 | POST | `/auth/register` | public | none → tạo mới | `users`, `tenants`, `memberships`, `refresh_tokens`, `audit_logs` | Đăng ký, tạo tenant + membership owner |
@@ -273,6 +273,28 @@ Trả `{report, markdown, data_mode}`. `markdown` được đọc từ `reports.
 
 Query: `?format=markdown|json|pdf` (pdf → `501 FEATURE_DISABLED` cho tới Phase 6).
 Response: `200` file, `Content-Disposition: attachment`. Nếu `watermark='mock'` → thêm dòng đầu `> ⚠️ DỮ LIỆU MÔ PHỎNG — KHÔNG PHẢI SỐ LIỆU THẬT`.
+
+### 3.9b SYS-02 `GET /health/ready` (readiness 3 tầng)
+
+Kiểm tra: DB (`SELECT 1`), migration head, và **storage thật**. Storage lỗi → `503` để orchestrator
+ngừng đẩy traffic (không hạ cấp thành cảnh báo).
+
+Phản hồi `200`:
+
+```json
+{"status": "ok", "database": "ok", "migrations": "0009", "storage": "ok", "storage_detail": null}
+```
+
+Phản hồi `503` khi bucket thiếu hoặc mất quyền:
+
+```json
+{"status": "error", "database": "ok", "migrations": "0009", "storage": "error",
+ "storage_detail": "bucket 'byvia-backups' chưa tồn tại — tạo bucket hoặc kiểm tra STORAGE_S3_BUCKET"}
+```
+
+- `storage_detail` chỉ nêu bucket/đường dẫn và loại lỗi; không chứa credential.
+- Kết quả probe được cache `STORAGE_HEALTH_CACHE_SECONDS` giây.
+- Bảng mã lỗi chi tiết: `SECURITY_PLAN.md` §22.2.
 
 ### 3.10 SYS-03 `GET /meta/limits`
 

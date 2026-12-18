@@ -164,7 +164,16 @@ TEST_S3_ACCESS_KEY=s3mock TEST_S3_SECRET_KEY=s3mock \
 python -m pytest tests/integration/test_s3_storage.py
 ```
 
-Không có `TEST_S3_ENDPOINT` thì 3 test này bị skip (CI luôn chạy vì job backend có service `s3mock`).
+Không có `TEST_S3_ENDPOINT` thì các test S3 bị skip (CI luôn chạy vì job backend có service `s3mock`).
+`tests/integration/test_backup_scheduler.py` và `test_storage_readiness.py` cũng dùng S3 thật khi có
+`TEST_S3_ENDPOINT` (đích backup S3, bucket thiếu, cache probe readiness).
+
+Sau khi chạy `pytest`, role DB của môi trường dev bị đặt lại mật khẩu theo biến của test. Khôi phục:
+
+```bash
+sudo python3 tools/repair_dev_credentials.py   # đọc .env, đổi mật khẩu role về đúng .env
+docker compose restart api worker
+```
 
 ### Sao lưu và phục hồi kho object
 
@@ -183,6 +192,43 @@ Backup 0 object bị coi là **lỗi** (exit 2) vì đó thường là trỏ nh�
 dùng `--allow-empty` chỉ khi storage thật sự trống.
 
 Chi tiết kiểm soát và rủi ro còn lại: `SECURITY_PLAN.md` §21.
+
+### Backup tự động ra đích ngoài máy chính (P5-R1)
+
+Service `backup` chạy scheduler trong container riêng, đẩy bản backup ra **đích ngoài** thay vì chỉ
+giữ trên máy chủ:
+
+```bash
+mkdir -p backups-offsite && sudo chown 10001:10001 backups-offsite   # container chạy uid 10001
+# .env: BACKUP_ENABLED=true, BACKUP_DESTINATION=file:///backup
+docker compose --profile backup up -d backup
+
+# Hoặc đẩy sang bucket khác (tài khoản riêng) — nên bật versioning + lifecycle cho bucket đó:
+# BACKUP_DESTINATION=s3://byvia-backups/byvia
+# BACKUP_S3_REGION=... BACKUP_S3_ACCESS_KEY=... BACKUP_S3_SECRET_KEY=... BACKUP_S3_SSE=AES256
+
+# Chạy một lượt (cron ngoài, systemd timer, GitHub Actions...):
+docker compose --profile backup run --rm backup python -m app.backup_worker --once
+```
+
+- Một lượt chạy tại một thời điểm nhờ advisory lock Postgres; lượt thứ hai trả `skipped`.
+- Mỗi lượt ghi log JSON `backup.ok` / `backup.failed` và `last_status.json` trong `BACKUP_WORK_DIR`.
+- Thất bại → gửi email tới `BACKUP_ALERT_EMAIL` (cần `EMAIL_BACKEND=smtp` + `SMTP_*`) và log `backup.alert_skipped` nếu chưa cấu hình.
+- Retention: bản cũ hơn `BACKUP_RETENTION_DAYS` bị xoá khỏi đích, danh sách xoá nằm trong `removed_runs`.
+- `BACKUP_ENABLED=false` thì container ngồi im (không thoát) để `restart: unless-stopped` không quay vòng.
+
+### Readiness kiểm cả storage (P5-R5)
+
+`GET /api/v1/health/ready` kiểm 3 tầng: DB (`SELECT 1`), migration head, và storage thật
+(`head_bucket` với S3, tạo/ghi thử thư mục với local). Kết quả:
+
+```json
+{"status": "ok", "database": "ok", "migrations": "0009", "storage": "ok", "storage_detail": null}
+```
+
+Bucket thiếu hoặc mất quyền → `503` kèm `storage: "error"` và `storage_detail` nêu đúng bucket/lỗi
+(ví dụ `bucket backup 'byvia-x' chưa tồn tại`). Kết quả probe được cache
+`STORAGE_HEALTH_CACHE_SECONDS` giây để load balancer không gọi S3 mỗi request.
 
 ### Khoá phụ thuộc
 

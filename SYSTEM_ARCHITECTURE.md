@@ -56,6 +56,13 @@ flowchart TB
         DB[(tenants, users, analyses,<br/>agent_runs, agent_artifacts,<br/>evidence_items, reports, ...)]
     end
 
+    subgraph Ops["Vận hành (Phase 5)"]
+        ST[(Object storage<br/>local / S3 có SSE)]
+        BK[backup_worker<br/>scheduler + advisory lock]
+        OFF[(Đích ngoài: file:// / s3://<br/>manifest + SHA-256)]
+        RDY[/health/ready<br/>DB + migration + storage/]
+    end
+
     UI -->|HTTPS + JWT| MW --> R1 --> SVC
     SVC --> JOBS --> MD
     MD --> REG
@@ -66,6 +73,13 @@ flowchart TB
     A1 & A2 & A3 & A4 & A5 & A6 & A7 & A8 & A9 & A10 --> DB
     SVC --> DB
     MD --> DB
+    SVC --> ST
+    JOBS --> ST
+    BK -->|đọc| ST
+    BK -->|đẩy bản có manifest| OFF
+    BK -->|log + cảnh báo SMTP| RDY
+    RDY -->|probe| ST
+    RDY --> DB
 ```
 
 ## 3. Thành phần và trách nhiệm
@@ -83,6 +97,8 @@ flowchart TB
 | `tests/` | Unit + integration + isolation test đa tenant + contract test agent | pytest, httpx AsyncClient, testcontainers (tuỳ chọn) | 1+ |
 | `tools/` | Script kiểm tra nhất quán tài liệu, seed dữ liệu mock | Python stdlib | 0+ |
 | `docs/` | ADR, runbook, hướng dẫn triển khai | Markdown | 1+ |
+| `backend/app/backup_worker.py` | Scheduler backup ra đích ngoài (`file://`/`s3://`), advisory lock chống chạy chồng, retention, cảnh báo email khi lỗi | Python asyncio, boto3, smtplib | 5 |
+| `backend/app/services/storage.py` | Trừu tượng object storage (local/S3, SSE, ranh giới tenant), probe sức khoẻ có cache cho readiness | boto3 | 5 |
 
 Quy ước: **không** có logic nghiệp vụ trong router; router chỉ validate → gọi service. **Không** agent nào gọi thẳng HTTP ra ngoài; agent dùng `integrations/` và `ai_gateway/`.
 

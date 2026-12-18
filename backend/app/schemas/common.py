@@ -34,6 +34,8 @@ class ReadyResponse(BaseModel):
     status: str
     database: str
     migrations: str | None = None
+    storage: str = "ok"
+    storage_detail: str | None = None
 
 
 class LimitsResponse(BaseModel):

@@ -426,8 +426,66 @@ Bằng chứng (`tests/integration/test_stale_sweeper.py`, DB thật):
 
 | ID | Rủi ro | Mức | Hành động |
 |---|---|---|---|
-| P5-R1 | Backup kéo về đĩa local, chưa đẩy sang nơi khác | Trung bình | Thêm cron + đích ngoài máy trước khi mở bán |
+| P5-R1 | ~~Backup kéo về đĩa local, chưa đẩy sang nơi khác~~ → **đã đóng ở vòng 7** (§15) | — | — |
 | P5-R2 | Bucket chưa bật versioning/lifecycle | Trung bình | Bật khi tạo bucket thật (IaC) |
 | P5-R3 | SSE-S3 (khoá do backend quản lý), chưa SSE-KMS/CMK | Thấp | Cân nhắc khi khách yêu cầu |
 | P5-R4 | Backup chưa diễn tập định kỳ | Thấp | Đưa vào checklist vận hành tháng |
-| P5-R5 | `/health/ready` chưa kiểm tra bucket tồn tại (lỗi bucket chỉ lộ khi ghi báo cáo) | Thấp | Thêm probe storage vào readiness ở Phase 7 |
+| P5-R5 | ~~`/health/ready` chưa kiểm tra bucket tồn tại~~ → **đã đóng ở vòng 7** (§15) | — | — |
+
+## 15. Vòng 7 — Backup tự động ra đích ngoài + readiness kiểm storage (2026-12-18)
+
+Đóng hai rủi ro P5-R1 và P5-R5 của vòng 6. Nguyên tắc giữ nguyên: **không mock** — mọi kiểm
+chứng dùng PostgreSQL thật, S3 thật (S3Mock), socket SMTP thật, container thật.
+
+### 15.1 Việc đã làm
+
+| Hạng mục | Thay đổi | File |
+|---|---|---|
+| Đích ngoài máy chính | `file:///path` (ổ gắn ngoài, NFS) hoặc `s3://bucket/prefix` (tài khoản/bucket khác), có credential riêng + SSE | `backend/app/services/backup_destination.py` |
+| Scheduler backup | Advisory lock Postgres (một lượt chạy tại một thời điểm), log `backup.ok`/`backup.failed`, ghi `last_status.json`, retention theo ngày, cảnh báo khi lỗi | `backend/app/services/backup_runner.py` |
+| Entrypoint service | `python -m app.backup_worker` (chạy thường trực) hoặc `--once` (cron ngoài); `BACKUP_ENABLED=false` thì container ngồi im, không restart loop | `backend/app/backup_worker.py` |
+| Service compose | `docker compose --profile backup up -d backup` — đọc chung volume `storage`, ghi volume `backups`, mount `./backups-offsite` vào `/backup` | `docker-compose.yml` |
+| Quyền ghi thư mục backup | Image tạo `/app/var/backups` thuộc `appuser` để volume mới không bị root sở hữu | `backend/Dockerfile` |
+| Cảnh báo thất bại | `SMTPSender` thật (starttls/ssl/none, timeout, `EmailMessage` UTF-8); `EMAIL_BACKEND=console` chỉ để dev; production **từ chối** `SMTP_SECURITY=none` | `backend/app/services/email.py`, `backend/app/core/config.py` |
+| Readiness kiểm storage | `GET /health/ready` trả `storage` + `storage_detail`; probe `head_bucket` (S3) hoặc tạo/ghi thử thư mục (local), cache TTL `STORAGE_HEALTH_CACHE_SECONDS` | `backend/app/services/storage.py`, `backend/app/api/v1/health.py`, `backend/app/schemas/common.py` |
+| Lỗi bucket rõ nghĩa | `NoSuchBucket` → "bucket … chưa tồn tại"; AccessDenied/403 → "không có quyền", không gộp thành "mất báo cáo" | `backend/app/services/storage.py`, `backend/app/services/backup_destination.py` |
+| Sửa lỗi log bị câm | `fileConfig` của Alembic mặc định tắt mọi logger đã tạo trước đó (test/service migrate làm câm `app.*`) → `disable_existing_loggers=False` | `backend/migrations/env.py` |
+| Cấu hình | `BACKUP_*`, `SMTP_*`, `STORAGE_HEALTH_CACHE_SECONDS` khai báo đầy đủ trong `.env.example` + bảng biến môi trường | `.env.example`, `SECURITY_PLAN.md` |
+
+### 15.2 Bằng chứng thực thi (chạy thật)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `pytest` đầy đủ (PostgreSQL 16 + S3Mock) | **313 passed, 2 skipped** (2 test Redis cần Redis) — tăng 16 test so với vòng 6 |
+| Readiness khi storage hỏng | Local dir bị chặn → `503` với `storage: error` + `storage_detail`; sửa xong → `200` |
+| Readiness với bucket thiếu (S3 thật) | `storage_health` trả `False` + tên bucket + "chưa tồn tại"; tạo bucket → `True`; trong TTL vẫn dùng cache, `use_cache=False` thấy ngay |
+| Backup ra thư mục ngoài (container thật) | `--once` với `BACKUP_DESTINATION=file:///backup` → `ok`, `manifest.json` + 2 object, 15.557 byte trên host |
+| Restore từ bản ngoài | `tools/restore_storage.py --verify-only` → `ok: true`; restore vào thư mục mới → `restored: 2`, **SHA-256 khớp manifest** |
+| Backup lên S3 thật | `s3://byvia-test/byvia-backups` → `ok`, object có `ServerSideEncryption=AES256` |
+| Bucket backup không tồn tại | `failed` + `bucket backup 'byvia-missing-bucket' chưa tồn tại — tạo bucket hoặc kiểm tra BACKUP_DESTINATION` + email cảnh báo |
+| Cảnh báo thất bại | Handler log `app.email` nhận `email.console`; test SMTP thật nhận đúng `From`/`To`/`Subject` (MIME decode) và nội dung UTF-8 |
+| Retention | Tạo run 2025-01-01 trong đích → lượt backup kế tiếp **xoá** (`PRUNED`), giữ run trong hạn |
+| Chống chạy chồng | Giữ advisory lock ở connection khác → lượt backup trả `skipped`, không tạo thư mục run |
+| Scheduler thường trực | Container `backup` log `backup.scheduler_started` → chạy ngay lượt đầu → `backup.ok` |
+| Disabled | `BACKUP_ENABLED=false` → log `backup.disabled`, container **không** thoát (tránh restart loop) |
+| `bandit` (backend/app) + `pip-audit` | 0 issue; 0 lỗ hổng đã biết |
+| `ruff`, `ruff format --check`, `mypy` | Sạch (62 file) |
+| Tài liệu | `tools/check_docs_consistency.py`: **2.271 kiểm tra, 0 lỗi** |
+
+### 15.3 Rủi ro còn lại
+
+| ID | Rủi ro | Mức | Hành động |
+|---|---|---|---|
+| P5-R2 | Bucket chưa bật versioning/lifecycle | Trung bình | Bật khi tạo bucket thật (IaC) |
+| P5-R3 | SSE-S3 (khoá backend quản lý), chưa SSE-KMS/CMK | Thấp | Cân nhắc khi khách yêu cầu |
+| P5-R4 | Chưa có lịch diễn tập restore định kỳ tự động | Thấp | Đưa `tools/restore_storage.py --verify-only` vào cron tháng |
+| P5-R6 | Scheduler chạy trong process riêng, chưa có metric Prometheus cho tuổi bản backup | Thấp | Thêm metric + alert "backup cuối > 2×interval" khi có Prometheus |
+| P5-R7 | Email cảnh báo phụ thuộc SMTP của khách; chưa có kênh thứ hai (webhook) | Thấp | Thêm webhook khi khách có Slack/Telegram |
+| P5-R8 | Thư mục `./backups-offsite` phải do quản trị viên tạo và `chown 10001:10001` | Thấp | Ghi trong README + kiểm tra khi triển khai |
+| R-8 | Chạy `pytest` đặt lại mật khẩu role DB dev | Thấp | `sudo python3 tools/repair_dev_credentials.py` sau khi chạy test (đã ghi trong README/AGENTS) |
+
+### 15.4 Việc tiếp theo (chờ xác nhận)
+
+1. Phase 7: quan sát (metrics, alert tuổi backup), IaC cho bucket (versioning + lifecycle).
+2. Phase 6: hoàn thiện UI Report Center/Agent Center nếu còn thiếu so với đặc tả.
+3. Mở bán: checklist vận hành gồm diễn tập restore, xoay khoá, kiểm tra readiness 3 tầng.
