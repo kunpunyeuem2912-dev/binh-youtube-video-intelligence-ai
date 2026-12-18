@@ -274,3 +274,4 @@ Yêu cầu: xử lý toàn bộ rủi ro còn lại trước khi merge. Chi ti�
 | 6 | Toàn bộ suite | ✅ xong | **236 passed, 2 skipped** (238 test) |
 | 7 | Migration trống + nâng cấp + downgrade | ✅ xong | `0001→0007`; `0006→0007→0006→0007` giữ dữ liệu |
 | 8 | Stack thật + live verify | ✅ xong | `/health/ready` → `migrations: 0007`; live 12/12 PASS |
+| 9 | CI trên commit vòng 3 | ✅ xong | run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) `2df7df4`: 4/4 job xanh, `238 passed` |

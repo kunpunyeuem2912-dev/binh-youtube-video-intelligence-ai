@@ -470,7 +470,7 @@ Yêu cầu: không còn rủi ro **Critical/High**, và các rủi ro Thấp/Tru
 | Không tạo object trong `public` | `CREATE TABLE` bằng `app_rw`/`app_auth`/`app_worker` | `permission denied` (3/3). `app_migrator` giữ quyền tạo bảng — thuộc R-6, đã cô lập credential |
 | Xoay khoá | `tools/rotate_rls_key.py` trên DB test | cập nhật `app_rls_secret` thành công; chữ ký cũ chết, chữ ký mới hợp lệ (`test_key_rotation_invalidates_old_signatures`) |
 | Migration | DB trống `0001→0007`; DB có dữ liệu `0006→0007`; `0007→0006→0007` | 7 migration, `rev=0007`, 20 bảng, 19 FORCE RLS, 25 policy; dữ liệu 2/2/2 giữ nguyên; downgrade trả policy cũ |
-| Toàn bộ test | `pytest -q` | **236 passed, 2 skipped** (238 test) |
+| Toàn bộ test | `pytest -q` | **236 passed, 2 skipped** (238 test); CI run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) trên `2df7df4`: `238 passed in 84.27s`, 4/4 job xanh |
 | Stack thật | `docker compose restart` + `/health/ready` | `{"status":"ok","database":"ok","migrations":"0007"}`; live verify 12/12 PASS |
 
 ### 20.3 Kết luận vòng 3

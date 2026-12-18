@@ -1,7 +1,7 @@
 # Xác minh bảo mật cuối — PR #1
 
 **Ngày:** 2026-12-18 · **Nhánh:** `phase-1-backend-foundation` · **Base:** `main` @ `f688264`
-**Commit được xác minh:** vòng 3 (xem §14) — vòng 2: `4808c60`, vòng 1: `6be76d0`
+**Commit được xác minh:** `2df7df4` (vòng 3) — vòng 2: `4808c60`, vòng 1: `6be76d0`
 **Phiên bản tài liệu:** v2 — thêm vòng 3 (đóng R-3, guard FORCE RLS, công cụ xoay khoá, migration `0007`)
 **Môi trường:** PostgreSQL 16.16, Python 3.12.16 (image) / 3.13.15 (venv test), Docker Compose, Linux x86_64, không GPU
 **Trạng thái PR #1:** **OPEN, chưa merge** (`mergedAt = null`). Phase 2 (frontend + 10 AI Agent) **chưa bắt đầu**.
@@ -336,6 +336,7 @@ sudo bash tools/align_db_role_passwords.sh && docker compose restart api worker
 | Stack thật | `docker compose restart` + `/health/ready` | `{"status":"ok","database":"ok","migrations":"0007"}` |
 | Live API (2 tenant, 4 user) | script HTTP trên stack Docker | **12/12 PASS** |
 | Lint / type / security | ruff, mypy, bandit, pip-audit | 0 lỗi |
+| CI GitHub Actions | run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) trên `2df7df4` | **4/4 success** — Backend `238 passed in 84.27s`, Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks) |
 
 ### 14.3 Kết luận vòng 3
 
