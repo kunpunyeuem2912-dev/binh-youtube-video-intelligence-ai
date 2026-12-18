@@ -345,3 +345,31 @@ sudo bash tools/align_db_role_passwords.sh && docker compose restart api worker
 - **R-6 (Trung bình)** vẫn tồn tại về bản chất (role chủ bảng có thể tắt FORCE RLS) nhưng có kiểm soát bù đã
   chứng minh: api/worker **từ chối khởi động** khi phát hiện bảng mất FORCE RLS, nên không rò dữ liệu âm thầm.
 - **R-1 (Trung bình)** là rủi ro "lộ secret" — không triệt tiêu bằng code; đã có công cụ + quy trình xoay khoá.
+
+## 15. Final review trước merge (2026-12-18)
+
+Rà soát toàn bộ PR #1 (`main...phase-1-backend-foundation`, 100 file, +12 040/−84) trước khi merge.
+
+### 15.1 Kết quả rà soát
+
+| # | Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|---|
+| 1 | Toàn bộ diff | `git diff --stat/--name-status origin/main...HEAD`; quét pattern nguy hiểm trên dòng `+` (`eval`, `shell=True`, `verify=False`, `allow_origins=["*"]`, `pickle`, `md5`, key cứng, `BEGIN ... PRIVATE KEY`) | 100 file đều thuộc Phase 1; **0** pattern nguy hiểm (các hit còn lại là lệnh sinh khoá trong README, `print()` CLI của worker, mật khẩu test) |
+| 2 | Migration 0001–0007 + rollback | `downgrade base` rồi `upgrade head` trên DB riêng | 7 migration đều có `downgrade`; rollback đủ chuỗi `0007→0001→base`: còn **1 bảng** (`alembic_version`), 0 policy, 0 hàm; upgrade lại: `rev=0007`, 20 bảng, 19 FORCE RLS, 25 policy, 10 hàm, 1 secret. Role `app_*` **không** bị drop (chủ đích, không mất dữ liệu người dùng khác) |
+| 3 | RLS / tenant isolation / worker / migrator | Inventory `pg_policies` + thuộc tính role + test | 25 policy: **0** policy `USING (true)`, mọi `ALL`/`UPDATE` có cả `qual` và `with_check`, `INSERT` chỉ có `with_check`. 4 role login đều **không** superuser/BYPASSRLS/CREATEROLE; 0 membership chéo; 19 bảng thuộc `app_migrator`, `app_rls_secret` thuộc `app_definer` |
+| 4 | CI + test bị bỏ qua | `gh run view` + grep `skip/xfail/only/continue-on-error` + `pyproject` addopts | run [50277595081](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277595081) (head `e182849`) **4/4 success**, `238 passed` **0 skipped**. Không có `pytest.mark.skip/skipif/xfail`, không `.only`, không `continue-on-error`, `addopts` không lọc test. 2 skip ở local là test Redis có điều kiện (`TEST_REDIS_URL`) và **chạy đủ trên CI** |
+| 5 | Thay đổi không liên quan / mã thừa / cấu hình | xem 10 file sửa, `git status`, file lớn, `docker compose config -q`, Dockerfile | Không có file lạ, không binary > 200KB, working tree sạch. `tools/check_docs_consistency.py` chỉ thêm tiền tố `RLS_` (không nới lỏng kiểm tra). `docker compose config` hợp lệ; image chạy `USER appuser` + `HEALTHCHECK`; `db` chỉ bind `127.0.0.1:5432`; `MIGRATION_DATABASE_URL` chỉ có ở service `migrate`, api/worker để rỗng |
+| 6 | Secret / credential | gitleaks `--all` (17 commit), quét image, quét log, kiểm env runtime | **no leaks**; 3 image không có `.env`, không có key hardcode (chỉ `GPG_KEY` công khai của base image); log container **0** hit; `GEMINI_API_KEY`/`YOUTUBE_API_KEY`/`GOOGLE_OAUTH_CLIENT_SECRET`/`MIGRATION_DATABASE_URL` trong api đều **rỗng**; `.env` không bị track (`.gitignore`), đã `chmod 600` |
+
+### 15.2 Phân loại
+
+**Có thể merge:** toàn bộ 100 file; migration 0001–0007 (có rollback, round-trip sạch); RLS/worker/migrator; CI 4/4 xanh không skip; không secret.
+
+**Cần sửa trước khi merge:** không có.
+
+**Rủi ro theo dõi sau merge:**
+1. **R-1** (TB) — lộ `RLS_SIGNING_KEY`: đã có `tools/rotate_rls_key.py`; khi lên production phải dùng secret manager, không dùng `.env` 644.
+2. **R-6** (TB) — `app_migrator` sở hữu 19 bảng, có thể `NO FORCE RLS`: đã có guard khởi động fail-closed; production nên cấp credential migrate theo từng lần deploy.
+3. **Khoá phụ thuộc** — `requirements.txt` dùng range (`>=x,<y`), chưa có lock file: nên thêm `pip-compile`/`uv.lock` ở Phase 2 để build tái lập.
+4. **Compose có mật khẩu dev mặc định** (`${APP_DB_PASSWORD:-app_rw_dev_password}`): production phải override toàn bộ, không dựa vào default.
+5. **Downgrade phá huỷ** — `downgrade base` xoá bảng (đúng bản chất migration tạo schema): production chỉ nên rollback từng revision có kế hoạch backup.
