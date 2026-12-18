@@ -105,6 +105,9 @@ services:
       MIGRATION_DATABASE_URL: ""
     ports:
       - "8000:8000"
+    volumes:
+      # Báo cáo do worker ghi phải đọc được từ API: dùng chung volume.
+      - storage:/app/var/storage
     depends_on:
       db:
         condition: service_healthy
@@ -120,6 +123,8 @@ services:
       DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       MIGRATION_DATABASE_URL: ""
+    volumes:
+      - storage:/app/var/storage
     # Worker không mở HTTP nên không dùng healthcheck của image (kiểm tra cổng 8000)
     healthcheck:
       test: ["CMD", "python", "-c", "import sys;sys.exit(0 if b'app.worker' in open('/proc/1/cmdline','rb').read() else 1)"]
@@ -135,3 +140,4 @@ services:
 
 volumes:
   pgdata:
+  storage:

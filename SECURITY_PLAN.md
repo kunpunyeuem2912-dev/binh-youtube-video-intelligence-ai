@@ -238,6 +238,7 @@ Quy tắc:
 | VIDEO_ENGINE_MAX_SECONDS | Thời lượng media tối đa được xử lý | no |
 | VITE_API_BASE_URL | Base URL API cho frontend | no |
 | VITE_APP_NAME | Tên app hiển thị trên UI | no |
+| VITE_ALLOWED_HOSTS | Danh sách host được gọi Vite dev server (dev-only, mặc định chỉ localhost) | no |
 
 ## 7. Mã hoá token OAuth
 

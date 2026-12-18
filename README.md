@@ -119,6 +119,14 @@ Frontend (Phase 4):
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
 
+Chạy frontend sau proxy/tunnel (Vite 5.4 chặn host lạ, phải khai báo):
+
+```bash
+cd frontend && VITE_ALLOWED_HOSTS=<host-cua-ban> npm run dev -- --host 0.0.0.0 --port 12000
+```
+
+Dev server proxy `/api` → `http://127.0.0.1:8000`, nên API phải chạy cùng máy (docker compose hoặc uvicorn).
+
 ## Kiểm thử và chất lượng mã
 
 ```bash

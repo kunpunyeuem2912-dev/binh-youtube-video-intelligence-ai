@@ -58,6 +58,16 @@ class Settings(BaseSettings):
     RATE_LIMIT_BURST: int = 20
     JOB_EXECUTOR: str = "worker"
 
+    AI_PROVIDER: str = "gemini"
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL_DEFAULT: str = "gemini-2.0-flash"
+    GEMINI_MODEL_VISION: str = "gemini-2.0-flash"
+    AI_TIMEOUT_SECONDS: int = 45
+    AI_MAX_RETRIES: int = 3
+    AI_RPM_LIMIT: int = 10
+    AI_MONTHLY_TOKEN_BUDGET: int = 2_000_000
+    YOUTUBE_API_KEY: str = ""
+
     FEATURE_MOCK_MODE: bool = True
     FEATURE_CHANNEL_ANALYTICS: bool = True
     FEATURE_COMPETITOR_MODE: bool = True
@@ -80,6 +90,15 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return 0
         return value
+
+    @property
+    def ai_provider(self) -> str:
+        return (self.AI_PROVIDER or "gemini").strip().lower()
+
+    @property
+    def youtube_enabled(self) -> bool:
+        """Chỉ gọi YouTube Data API khi có khoá; không có khoá thì phải chạy mock."""
+        return bool(self.YOUTUBE_API_KEY.strip())
 
     @property
     def is_production(self) -> bool:
@@ -105,6 +124,10 @@ class Settings(BaseSettings):
                 problems.append("CORS_ORIGINS chứa localhost trong môi trường production")
             if not self.CORS_ORIGINS.strip():
                 problems.append("CORS_ORIGINS rỗng trong môi trường production")
+            if self.ai_provider == "gemini" and not self.GEMINI_API_KEY.strip():
+                problems.append(
+                    "AI_PROVIDER=gemini nhưng GEMINI_API_KEY rỗng: production không được chạy mock ngầm"
+                )
             if self.MIGRATION_DATABASE_URL:
                 problems.append(
                     "MIGRATION_DATABASE_URL phải rỗng ở API/worker: "

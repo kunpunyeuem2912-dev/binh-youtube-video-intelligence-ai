@@ -50,6 +50,9 @@ os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"
 os.environ["STORAGE_BACKEND"] = "local"
 os.environ["EMAIL_BACKEND"] = "console"
 os.environ["LOG_LEVEL"] = "WARNING"
+# Test chạy provider mock tất định (không gọi mạng, không cần GEMINI_API_KEY).
+os.environ["AI_PROVIDER"] = "mock"
+os.environ["YOUTUBE_API_KEY"] = ""
 # Ứng dụng dùng limiter in-process khi test (state Redis dùng chung sẽ gây 429 chéo giữa test);
 # test Redis riêng đọc TEST_REDIS_URL.
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "")

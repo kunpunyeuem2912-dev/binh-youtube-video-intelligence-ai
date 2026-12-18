@@ -34,7 +34,9 @@
 }
 ```
 
-Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `FEATURE_DISABLED`, `INTERNAL_ERROR`.
+Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `FEATURE_DISABLED`, `INTERNAL_ERROR`.
+
+`503 STORAGE_UNAVAILABLE`: bản ghi báo cáo tồn tại nhưng nội dung không đọc được từ kho lưu trữ (file bị xoá, volume chưa gắn). API **không** trả `markdown` rỗng vì như vậy là báo cáo giả hoàn chỉnh.
 
 Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL_ALREADY_EXISTS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `LAST_OWNER`, `INVITATION_NOT_FOUND`, `INVITATION_EMAIL_MISMATCH`, `INVITATION_EXPIRED`, `OAUTH_CONNECTION_REQUIRED`, `OAUTH_STATE_INVALID`, `INVALID_YOUTUBE_URL`, `VIDEO_NOT_FOUND_OR_PRIVATE`, `UPLOAD_TOO_LARGE`, `UNSUPPORTED_TRANSCRIPT_FORMAT`, `ANALYSIS_RUNNING`, `ACCOUNT_DISABLED`, `TENANT_SUSPENDED`, `TOKEN_STALE`, `MEMBERSHIP_INACTIVE`, `ROLE_NOT_INVITABLE`, `INVITATION_NOT_PENDING`, `REFRESH_TOKEN_REUSE`, `REFRESH_TOKEN_EXPIRED`.
 
@@ -248,6 +250,16 @@ Bất biến: mọi `finding.kind in ("observed","derived")` phải có `evidenc
 ### 3.8 AUTH-10 `POST /auth/invitations/accept`
 
 Body: `{"token": "<token trong email>"}`. Điều kiện: user đã đăng nhập, `users.email` khớp `invitations.email`, invitation `status='pending'` và chưa hết hạn. Kết quả: tạo `memberships` với role trong invitation, set `invitations.status='accepted'`, audit `member.invited_joined`. Lỗi: `404 INVITATION_NOT_FOUND`, `409 INVITATION_EMAIL_MISMATCH`, `409 INVITATION_EXPIRED`.
+
+### 3.8b `GET /analyses/{analysis_id}/report` (nội dung báo cáo)
+
+Trả `{report, markdown, data_mode}`. `markdown` được đọc từ `reports.storage_path` (storage local/S3, không lưu trong DB).
+
+| Tình huống | Kết quả |
+|---|---|
+| Chưa có báo cáo | `404 NOT_FOUND` |
+| Có bản ghi, thiếu file trong storage | `503 STORAGE_UNAVAILABLE` (không trả chuỗi rỗng) |
+| Báo cáo mock | `markdown` mở đầu bằng cảnh báo `DỮ LIỆU MOCK`, `report.watermark = "mock"` |
 
 ### 3.9 RPT-04 `GET /reports/{report_id}/export`
 

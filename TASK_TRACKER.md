@@ -275,3 +275,67 @@ Yêu cầu: xử lý toàn bộ rủi ro còn lại trước khi merge. Chi ti�
 | 7 | Migration trống + nâng cấp + downgrade | ✅ xong | `0001→0007`; `0006→0007→0006→0007` giữ dữ liệu |
 | 8 | Stack thật + live verify | ✅ xong | `/health/ready` → `migrations: 0007`; live 12/12 PASS |
 | 9 | CI trên commit vòng 3 | ✅ xong | run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) `2df7df4`: 4/4 job xanh, `238 passed` |
+
+## 11. Sau merge PR #1 — 5 rủi ro cần theo dõi
+
+PR #1 đã merge vào `main` bằng merge commit `374ffea` (giữ nguyên 4 commit đã review). CI trên `main`: run
+[50297816924](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50297816924) — 4/4 xanh.
+Staging (stack Docker) đã chạy `alembic upgrade head` qua service `migrate`: `0006 → 0007` OK, schema 20 bảng / 19 FORCE RLS / 25 policy.
+
+Năm rủi ro dưới đây **không chặn merge** nhưng phải xử lý trước khi lên production:
+
+| # | Rủi ro | Mức | Việc cần làm | Khi nào | Trạng thái |
+|---|---|---|---|---|---|
+| T2-R1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình | Dùng secret manager (không `.env`), xoay khoá bằng `tools/rotate_rls_key.py`, giới hạn quyền đọc secret cho service `migrate` | Trước production | ⬜ theo dõi |
+| T2-R2 | `app_migrator` sở hữu 19 bảng nên có thể `NO FORCE RLS` | Trung bình | Guard khởi động đã fail-closed; production cấp credential migrate theo từng lần deploy, không lưu lâu dài | Trước production | ⬜ theo dõi |
+| T2-R3 | `requirements.txt` dùng range, chưa có lock file → build không tái lập | Thấp | Thêm `uv.lock`/`pip-compile`, CI cài từ lock | Phase 2 | ⬜ theo dõi |
+| T2-R4 | `docker-compose.yml` có mật khẩu dev mặc định (`${APP_DB_PASSWORD:-app_rw_dev_password}`) | Thấp | Production phải override toàn bộ biến, thêm kiểm tra fail-fast khi `APP_ENV=production` | Trước production | ⬜ theo dõi |
+| T2-R5 | `alembic downgrade base` xoá bảng (bản chất migration tạo schema) | Thấp | Production chỉ rollback từng revision, có backup + diễn tập | Trước production | ⬜ theo dõi |
+
+## 12. Vòng 4 — Frontend SPA + hardening runtime (2026-12-18)
+
+### 12.1 Frontend (Phase 4) — đã dựng và kiểm chứng trên trình duyệt
+
+React 18 + TypeScript + Vite 5 + Tailwind, giao diện tiếng Việt, dưới `frontend/`:
+
+| Trang | Đường dẫn | Trạng thái |
+|---|---|---|
+| Đăng ký / Đăng nhập | `/register`, `/login` | ✅ chạy thật với API |
+| Tổng quan (dashboard) | `/` | ✅ thống kê + cảnh báo mock |
+| Video Analysis Studio | `/studio` | ✅ tạo phân tích, chế độ/dữ liệu, chọn agent |
+| Chi tiết phân tích | `/analyses/:id` | ✅ tự cập nhật tiến trình, 10/10 agent, bằng chứng |
+| Report Center + báo cáo | `/reports`, `/reports/:id` | ✅ render markdown, watermark MOCK, tải file |
+| Lịch sử phân tích | `/history` | ✅ lọc theo trạng thái |
+| Agent Center | `/agents` | ✅ danh mục 10 agent |
+
+Kiểm chứng bằng trình duyệt thật (host `work-1-…all-hands.dev`): đăng ký → dashboard → tạo phân tích → chi tiết 10/10 agent → báo cáo 6.474 ký tự có watermark mock.
+Lệnh dev: `VITE_ALLOWED_HOSTS=<host> npm run dev -- --host 0.0.0.0 --port 12000` (Vite 5.4 chặn host lạ; biến này thêm host được phép, mặc định chỉ localhost).
+
+### 12.2 Lỗi runtime phát hiện khi chạy bằng Docker (không lộ ra trong test)
+
+| # | Lỗi | Nguyên nhân | Cách sửa |
+|---|---|---|---|
+| B1 | Báo cáo trả `markdown` rỗng dù `status=ready` | `worker` ghi file vào `/app/var/storage` của container worker, `api` đọc filesystem của chính nó | Thêm volume `storage` dùng chung cho `api` + `worker`; `Dockerfile` tạo `/app/var/storage` thuộc `appuser` để volume mới có đúng quyền |
+| B2 | Lỗi storage bị nuốt im lặng | `except StorageError: markdown = ""` | Trả `503 STORAGE_UNAVAILABLE` (mã lỗi mới, ghi ở `API_SPECIFICATION.md` §1.3 + §3.8b) |
+| B3 | Job thử lại đâm `uq_agent_runs_analysis_step_attempt` | `_start_run` luôn đánh `attempt` từ 1 sau khi job lỗi | `attempt = max(attempt, max(attempt đã có) + 1)` → chạy lại nối tiếp, không trùng |
+| B4 | Worker crash-loop, job kẹt `queued` | `mark_failed` chạy trên session đã hỏng (`PendingRollbackError`), claim bị rollback nên `attempts` không tăng | `process_tenant` tách 3 transaction (claim / xử lý / ghi lỗi), `mark_failed(db, job_id, …)` đọc lại job theo id; handler ghi `analysis.status=failed` và commit trước khi raise |
+
+Bằng chứng: `/health` → `migrations: 0007`; phân tích mock qua API container: `10/10 agent`, `confidence 0.477`, báo cáo 6.474 ký tự, watermark `mock`; test mới `test_missing_report_file_returns_503_not_empty_markdown`, `test_rerun_after_failure_continues_attempt_numbering`, `test_handler_exception_keeps_worker_alive_and_job_retryable`.
+
+### 12.3 Kiểm thử
+
+- `pytest`: **285 test — 283 pass, 2 skip, 0 fail, 0 error**
+- `mypy`: Success, 58 file nguồn
+- `ruff`: sạch (`app` + `tests`)
+- `tools/check_docs_consistency.py`: **2.125 kiểm tra, tất cả nhất quán**
+- `tsc --noEmit` + `npm run build`: OK
+
+### 12.4 Rủi ro mới cần theo dõi (bổ sung cho §11)
+
+| # | Rủi ro | Mức | Việc cần làm | Khi nào | Trạng thái |
+|---|---|---|---|---|---|
+| T4-R1 | Storage local dùng volume chung: chạy nhiều bản API/worker trên nhiều máy sẽ không thấy file của nhau | Trung bình | Chuyển `STORAGE_BACKEND=s3` (MinIO/Backblaze free tier) trước khi scale ngang | Phase 5 | ⬜ theo dõi |
+| T4-R2 | Báo cáo nằm ngoài DB nên backup DB không đủ để khôi phục | Trung bình | Backup volume storage cùng lịch DB, hoặc dùng S3 có versioning | Trước production | ⬜ theo dõi |
+| T4-R3 | Job thử lại chạy lại toàn bộ pipeline, tốn token/quota nếu agent đã xong trước đó | Trung bình | Ghi checkpoint theo step và bỏ qua step đã `succeeded` khi resume | Phase 5 | ⬜ theo dõi |
+| T4-R4 | `analysis` chỉ chuyển `failed` khi handler bắt được exception; lỗi ở tầng process (OOM/kill) vẫn để trạng thái `running` | Thấp | Thêm sweeper dọn analysis `running` quá `ANALYSIS_STALE_MINUTES` | Phase 5 | ⬜ theo dõi |
+| T4-R5 | Dev server Vite phải khai báo `VITE_ALLOWED_HOSTS` mới truy cập được qua proxy; quên biến sẽ thấy trang "Blocked request" | Thấp | Ghi vào README frontend + script `npm run dev:host` | Ngay | ⬜ theo dõi |

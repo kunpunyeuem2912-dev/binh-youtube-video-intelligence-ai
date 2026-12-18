@@ -70,7 +70,10 @@ async def mark_succeeded(db: AsyncSession, job: BackgroundJob) -> None:
     await db.flush()
 
 
-async def mark_failed(db: AsyncSession, job: BackgroundJob, error: str) -> None:
+async def mark_failed(db: AsyncSession, job_id: uuid.UUID, error: str) -> None:
+    job = await db.get(BackgroundJob, job_id, populate_existing=True)
+    if job is None:
+        return
     job.last_error = error[:2000]
     job.locked_at = None
     if job.attempts >= job.max_attempts:
