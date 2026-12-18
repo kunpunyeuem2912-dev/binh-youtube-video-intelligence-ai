@@ -470,7 +470,8 @@ chứng dùng PostgreSQL thật, S3 thật (S3Mock), socket SMTP thật, contain
 | Disabled | `BACKUP_ENABLED=false` → log `backup.disabled`, container **không** thoát (tránh restart loop) |
 | `bandit` (backend/app) + `pip-audit` | 0 issue; 0 lỗ hổng đã biết |
 | `ruff`, `ruff format --check`, `mypy` | Sạch (62 file) |
-| Tài liệu | `tools/check_docs_consistency.py`: **2.271 kiểm tra, 0 lỗi** |
+| Tài liệu | `tools/check_docs_consistency.py`: **2.356 kiểm tra, 0 lỗi** |
+| CI | run [50360422654](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50360422654) trên commit `0709aed`: **315 passed, 0 skipped** (S3 + Redis chạy thật) — 4/4 job xanh |
 
 ### 15.3 Rủi ro còn lại
 
