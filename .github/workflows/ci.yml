@@ -69,17 +69,17 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r backend/requirements-dev.lock
-
-      # Lock file là nguồn cài đặt: nếu requirements*.txt đổi mà quên regenerate thì CI phải đỏ.
+      # LOCK_CUTOFF cố định để kết quả resolve là tất định: compile theo "mới nhất" thì mỗi lần
+      # PyPI ra bản vá, CI đỏ dù không ai sửa gì (đã xảy ra với boto3/starlette).
       - name: Verify lock files are in sync
-        # LOCK_CUTOFF cố định để kết quả resolve là tất định: nếu compile theo "mới nhất" thì
-      # mỗi lần PyPI ra bản vá, CI đỏ dù không ai sửa gì (đã xảy ra với boto3/starlette).
-      env:
-        LOCK_CUTOFF: "2026-12-15"
-      run: |
+        env:
+          LOCK_CUTOFF: "2026-12-15"
+        run: |
           pip install "uv==0.14.0"
-          uv pip compile backend/requirements.txt --python-version 3.12 --no-header --quiet --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/runtime.lock
-          uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --quiet --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/dev.lock
+          uv pip compile backend/requirements.txt --python-version 3.12 --no-header --quiet \
+            --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/runtime.lock
+          uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --quiet \
+            --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/dev.lock
           diff -u backend/requirements.lock /tmp/runtime.lock
           diff -u backend/requirements-dev.lock /tmp/dev.lock
 
