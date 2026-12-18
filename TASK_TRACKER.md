@@ -148,7 +148,8 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 | Drift ORM ↔ DB | test so khớp cột + 12 enum với `information_schema`/`pg_enum` | ✅ không lệch |
 | RBAC | test ma trận role viewer/analyst/admin/owner | ✅ 403 đúng chỗ, TOKEN_STALE khi đổi role |
 | Gia cố bảo mật | test token hết hạn/không hợp lệ, cookie flags, audit, rate limit 429, tenant bị ngưng | ✅ 10/10 |
-| CI thật | GitHub Actions PR #1, run [50206976273](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50206976273) | ✅ success — `67 passed in 17.31s`, lint + format + docs xanh |
+| CI thật (vòng 1) | GitHub Actions run [50206976273](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50206976273) | ✅ success — `67 passed`, lint + format + docs |
+| CI thật (vòng 2 — bảo mật) | run [50210492795](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50210492795) | ✅ 4/4 job success: Backend `97 passed in 21.42s` (Redis thật, không skip), Docs, Security (bandit + pip-audit), Secret scan (gitleaks) |
 | Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 22 policy RLS + 5 hàm definer |
 | Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0003`, đăng ký/đăng nhập qua container OK |
 
