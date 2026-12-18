@@ -130,7 +130,14 @@ python3 tools/check_docs_consistency.py
     `SECURITY_PLAN.md` §18.3.
 37. **Sau khi chạy `pytest`, mật khẩu role bị đặt lại** (`TEST_*_DB_PASSWORD`) → `api`/`worker` của stack dev chết với
     `password authentication failed`. Chạy `sudo bash tools/align_db_role_passwords.sh` rồi `docker compose restart api worker`.
-38. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
+38. **`tenants_self_select/update` đòi membership từ `0007`** với hai ngoại lệ có kiểm soát: tenant rỗng
+    (`app_tenant_has_no_members`) cho luồng đăng ký và lời mời đang chờ (`app_invitation_allows_membership`).
+    Thêm luồng mới đọc tenant trước khi membership tồn tại → phải mở rộng policy **và** thêm test, nếu không
+    sẽ gặp `new row violates row-level security policy for table "tenants"`.
+39. **Guard khởi động đòi FORCE RLS** trên mọi bảng có cột `tenant_id` (`verify_runtime_role`). Bảng tenant mới
+    mà quên `ENABLE`+`FORCE ROW LEVEL SECURITY` sẽ làm api/worker **không khởi động** — đây là chủ đích
+    (fail-closed), không phải lỗi.
+40. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
     bằng `secrets.token_urlsafe(48)` ghi vào `$GITHUB_ENV` ở bước "Generate RLS signing key"; nếu vô tình commit literal
     thì phải rewrite commit (amend + force-with-lease), vì gitleaks quét cả lịch sử của nhánh.
 

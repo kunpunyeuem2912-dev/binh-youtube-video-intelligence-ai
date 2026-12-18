@@ -474,11 +474,17 @@ CREATE POLICY users_self_update ON users FOR UPDATE
   USING (id = app_current_user_id()) WITH CHECK (id = app_current_user_id());
 REVOKE DELETE, TRUNCATE ON users FROM app_rw;
 
--- tenants: chỉ thấy tenant hiện tại
-CREATE POLICY tenants_self_select ON tenants FOR SELECT USING (id = app_current_tenant_id());
+-- tenants: chỉ thấy tenant hiện tại **và** phải là thành viên (migration 0007)
+CREATE POLICY tenants_self_select ON tenants FOR SELECT USING (
+  id = app_current_tenant_id()
+  AND (id IN (SELECT app_authorized_tenant_ids())   -- thành viên active
+       OR app_tenant_has_no_members(id)             -- tenant vừa tạo lúc đăng ký (INSERT … RETURNING)
+       OR app_invitation_allows_membership(id))     -- đang nhận lời mời
+);
 CREATE POLICY tenants_self_insert ON tenants FOR INSERT WITH CHECK (id = app_current_tenant_id());
 CREATE POLICY tenants_self_update ON tenants FOR UPDATE
-  USING (id = app_current_tenant_id()) WITH CHECK (id = app_current_tenant_id());
+  USING (id = app_current_tenant_id() AND id IN (SELECT app_authorized_tenant_ids()))
+  WITH CHECK (id = app_current_tenant_id() AND id IN (SELECT app_authorized_tenant_ids()));
 REVOKE DELETE, TRUNCATE ON tenants FROM app_rw;
 ```
 
@@ -536,7 +542,8 @@ không có đường đọc hàng loạt.
 | `0004_security_roles` | Tách role `app_auth`/`app_worker`/`app_migrator`/`app_definer`, chuyển ownership schema, policy theo membership, cô lập cột `password_hash` |
 | `0005_force_rls` | `FORCE ROW LEVEL SECURITY` cho toàn bộ 18 bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng |
 | `0006_identity_signing` | Ký HMAC identity context (`app.identity_*`, `app.worker_*`), bảng `app_rls_secret`, xoá nhánh worker đọc mọi tenant, siết thuộc tính role |
-| `0007_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0007_harden_tenants_visibility` | `tenants_self_select/update` đòi membership (đóng R-3); ngoại lệ có kiểm soát: tenant rỗng lúc đăng ký, lời mời đang chờ |
+| `0008_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
 Alembic: `backend/migrations/`, URL đọc từ `MIGRATION_DATABASE_URL` (không hardcode, không fallback sang `DATABASE_URL`
 của ứng dụng — `backend/migrations/env.py`).

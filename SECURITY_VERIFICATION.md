@@ -1,7 +1,8 @@
 # Xác minh bảo mật cuối — PR #1
 
 **Ngày:** 2026-12-18 · **Nhánh:** `phase-1-backend-foundation` · **Base:** `main` @ `f688264`
-**Commit được xác minh:** `4808c60` (dựa trên `6be76d0`)
+**Commit được xác minh:** vòng 3 (xem §14) — vòng 2: `4808c60`, vòng 1: `6be76d0`
+**Phiên bản tài liệu:** v2 — thêm vòng 3 (đóng R-3, guard FORCE RLS, công cụ xoay khoá, migration `0007`)
 **Môi trường:** PostgreSQL 16.16, Python 3.12.16 (image) / 3.13.15 (venv test), Docker Compose, Linux x86_64, không GPU
 **Trạng thái PR #1:** **OPEN, chưa merge** (`mergedAt = null`). Phase 2 (frontend + 10 AI Agent) **chưa bắt đầu**.
 
@@ -13,15 +14,16 @@ Chỗ nào chưa kiểm được vì thiếu credential/dịch vụ thì ghi rõ
 | # | Hạng mục yêu cầu | Kết quả | Bằng chứng chính |
 |---|---|---|---|
 | 1 | Diff thực tế của toàn bộ thay đổi bảo mật trong PR #1 | **PASS** | 40 file bảo mật, `+5726/−2`; 6 migration, 10 hàm `app_*`, 25 policy; xem §2 |
-| 2 | Kiểm thử thật trên PostgreSQL với ≥ 2 tenant và nhiều user | **PASS** | 2 tenant × 2 user (4 user) trong `tests/isolation/test_final_verification.py`; 232 test, 0 fail; xem §3 |
+| 2 | Kiểm thử thật trên PostgreSQL với ≥ 2 tenant và nhiều user | **PASS** | 2 tenant × 2 user (4 user); **37 test** trong `tests/isolation/test_final_verification.py` (37/37 PASS); toàn bộ **238 test → 236 passed, 2 skipped, 0 fail**; xem §3, §14 |
 | 3 | User A không đọc/sửa/xoá dữ liệu user B | **PASS** | SQL: `SELECT/UPDATE/DELETE` xuyên tenant = 0 dòng, `INSERT` bị `WITH CHECK` chặn; API: 404/403; xem §4 |
 | 4 | Worker không truy cập tenant ngoài phạm vi job | **PASS** | `app_worker` không context = 0 dòng; ký tenant A không thấy/không sửa B; xem §5 |
-| 5 | Cơ chế `RLS_SIGNING_KEY`, chữ ký, thời hạn, chống giả mạo | **PASS** | 6 biến thể giả mạo → 0 dòng; hết hạn → 0 dòng; xoay khoá → chữ ký cũ chết; xem §6 |
+| 5 | Cơ chế `RLS_SIGNING_KEY`, chữ ký, thời hạn, chống giả mạo | **PASS** | 6 biến thể giả mạo → 0 dòng; hết hạn → 0 dòng; xoay khoá → chữ ký cũ chết; có `tools/rotate_rls_key.py`; xem §6, §14 |
 | 6 | `app_migrator`, `app_worker`, owner và `BYPASSRLS` | **PASS** | Không role ứng dụng nào có `BYPASSRLS`; `app_migrator` (chủ 19 bảng) vẫn 0 dòng; xem §7 |
-| 7 | Migration 0001–0006 trên DB trống + nâng cấp DB có dữ liệu | **PASS** | DB trống: 0006, 20 bảng, 19 FORCE RLS, 25 policy; nâng cấp có dữ liệu: 2 tenant/2 user/2 kênh giữ nguyên; xem §8 |
+| 7 | Migration 0001–0007 trên DB trống + nâng cấp DB có dữ liệu | **PASS** | DB trống: **7 migration, rev 0007**, 20 bảng, 19 FORCE RLS, 25 policy; nâng cấp `0006→0007` và `0007→0006→0007`: 2 tenant/2 user/2 kênh giữ nguyên; xem §8, §14 |
 | 8 | CI: test, lint, typecheck, build, security | **PASS** | ruff/mypy/bandit/pip-audit sạch, `docker compose build` OK, GitHub Actions 4/4 job xanh; xem §9 |
 | 9 | Không có secret thật trong Git history, log, frontend, image | **PASS** | gitleaks 13 commit: no leaks; 0 hit pattern trong history; 0 hit trong log; image không chứa `.env`; xem §10 |
 | 10 | Bảng PASS/FAIL kèm bằng chứng và commit hash | **PASS** | tài liệu này |
+| 11 | Rủi ro Thấp/Trung bình đã xử lý hoặc có kiểm soát bù | **PASS** | R-3 **đã đóng** (`0007`); R-6 có **guard khởi động** fail-closed; R-1 có **công cụ xoay khoá**; xem §14 |
 
 **Kết luận:** không còn lỗi **Critical/High** chưa xử lý trong phạm vi Phase 1 backend. Các rủi ro còn lại ở §11
 đã ghi trong `SECURITY_PLAN.md` §18.3 và đều ở mức thấp hoặc cần điều kiện đặc biệt (lộ khoá ký, cần superuser).
@@ -257,12 +259,12 @@ Giá trị trong `.env` local: `SECRET_KEY`, `RLS_SIGNING_KEY`, `OAUTH_TOKEN_ENC
 
 | ID | Rủi ro | Mức | Giảm thiểu |
 |---|---|---|---|
-| R-1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình (cần lộ secret) | Secret runtime, không vào Git/image; xoay khoá qua migration + deploy đồng thời; gitleaks CI |
+| R-1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình (cần lộ secret) | Secret runtime, không vào Git/image; `tools/rotate_rls_key.py` (kiểm tra quyền, cập nhật `app_rls_secret` trong transaction); gitleaks CI |
 | R-2 | Replay context trong TTL 900s | Thấp | Context mới mỗi transaction; có thể giảm TTL |
-| R-3 | Với **chữ ký hợp lệ cho tenant X**, đọc được hàng `tenants` của X (tên/slug) dù không phải thành viên | Thấp | Chữ ký chỉ do ứng dụng phát hành **sau khi** kiểm tra membership (`test_api_token_with_foreign_tenant_claim_is_rejected` → 403); mọi bảng dữ liệu vẫn đòi membership. Đã thử siết policy `tenants_self_select` theo membership nhưng làm hỏng luồng đăng ký (`INSERT … RETURNING` cần SELECT policy trước khi membership tồn tại) nên giữ nguyên và ghi nhận |
+| R-3 | ~~Với chữ ký hợp lệ cho tenant X, đọc được hàng `tenants` của X dù không phải thành viên~~ | **Đã đóng ở vòng 3** | Migration `0007` đòi membership, chỉ mở ngoại lệ cho tenant rỗng (đăng ký) và lời mời đang chờ. Đo lại: 0 dòng; xem §14 |
 | R-4 | Chi phí xác minh chữ ký mỗi policy | Thấp | Đo ~0,05 ms/lần trên máy dev; có thể cache theo transaction |
 | R-5 | `0006` cần credential mạnh để `CREATE OR REPLACE` hàm của `app_definer` | Thấp | Credential chỉ ở service `migrate`; migration kiểm tra quyền trước |
-| R-6 | `app_migrator` là chủ bảng nên có thể `NO FORCE RLS` | Trung bình (cần credential) | Cô lập credential (F-1) + test phát hiện |
+| R-6 | `app_migrator` là chủ bảng nên có thể `NO FORCE RLS` | Trung bình (cần credential) | Cô lập credential (F-1); **guard khởi động** từ chối phục vụ nếu có bảng `tenant_id` mất FORCE RLS (đã chứng minh bằng test) |
 | R-7 | `pytest` đặt lại mật khẩu role cấp cluster (chỉ dev) | Thấp | `tools/align_db_role_passwords.sh` + `TEST_*_DB_PASSWORD` trùng `.env` |
 
 ## 12. Chưa kiểm được (và vì sao)
@@ -303,3 +305,42 @@ RLS_SIGNING_KEY=... APP_ENV=test python -m alembic upgrade head
 # 6. Sau khi chạy pytest (đặt lại mật khẩu role), căn lại cho stack dev
 sudo bash tools/align_db_role_passwords.sh && docker compose restart api worker
 ```
+
+## 14. Vòng 3 — đóng R-3, guard FORCE RLS, xoay khoá (2026-12-18)
+
+### 14.1 Thay đổi
+
+| # | Thay đổi | File |
+|---|---|---|
+| 1 | `tenants_self_select/update` đòi membership; ngoại lệ: tenant rỗng (đăng ký), lời mời đang chờ | `backend/migrations/versions/0007_harden_tenants_visibility.py` |
+| 2 | Guard khởi động: từ chối chạy nếu bảng `tenant_id` mất `FORCE ROW LEVEL SECURITY` | `backend/app/db/session.py` |
+| 3 | Công cụ xoay khoá ký (kiểm tra superuser/`app_definer` trước khi ghi) | `tools/rotate_rls_key.py` |
+| 4 | 6 test mới (tổng 37 test trong file xác minh) | `tests/isolation/test_final_verification.py` |
+
+### 14.2 Kết quả đo
+
+| Kiểm chứng | Lệnh / test | Kết quả |
+|---|---|---|
+| 37 test xác minh | `pytest tests/isolation/test_final_verification.py -q` | **37 passed, 0 failed, 0 skipped** |
+| Toàn bộ suite | `pytest -q --junit-xml` | **238 test: 236 passed, 0 failed, 2 skipped** |
+| R-3: đọc hàng `tenants` của B | context ký của A, `SELECT count(*) FROM tenants` | **0 dòng** (trước vòng 3: 1) |
+| R-3: ghi hàng `tenants` của B | `UPDATE tenants SET name='hijacked' WHERE id=B` | **0 dòng**; tên B vẫn `Tenant B` |
+| Đối chứng: tenant của chính mình | context A, `SELECT … WHERE id = A` | **1 dòng** (không chặn nhầm) |
+| Định nghĩa policy | `pg_policies` của `tenants` | SELECT chứa `app_authorized_tenant_ids` + `app_tenant_has_no_members` + `app_invitation_allows_membership`; UPDATE chứa `app_authorized_tenant_ids` ở cả `qual` và `with_check` |
+| Luồng thật không bị phá | API: register → invite → register → accept → login → members | 201/201/200/200/200, member đúng 2 |
+| Guard FORCE RLS | bảng `zz_guard_probe(tenant_id)` không RLS → `verify_runtime_role()` | `RuntimeError` nêu tên bảng; bật FORCE RLS → trả `app_rw` |
+| Không tạo object trong `public` | `CREATE TABLE` bằng `app_rw`/`app_auth`/`app_worker` | `permission denied` (3/3) |
+| Xoay khoá | `python tools/rotate_rls_key.py` (DB test) | cập nhật `app_rls_secret` OK; chữ ký cũ/mới đúng hành vi |
+| Migration DB trống | `alembic upgrade head` (DB mới `byvia_fresh2`) | **7 upgrade**, `rev=0007`, 20 bảng, 19 FORCE RLS, 25 policy, 10 hàm |
+| Migration DB có dữ liệu | `0006→0007`, rồi `0007→0006→0007` | dữ liệu 2 user/2 tenant/2 kênh giữ nguyên, `app_rls_secret`=1; downgrade trả policy cũ |
+| Stack thật | `docker compose restart` + `/health/ready` | `{"status":"ok","database":"ok","migrations":"0007"}` |
+| Live API (2 tenant, 4 user) | script HTTP trên stack Docker | **12/12 PASS** |
+| Lint / type / security | ruff, mypy, bandit, pip-audit | 0 lỗi |
+
+### 14.3 Kết luận vòng 3
+
+- **Critical/High: 0.**
+- **R-3 đã đóng** — không còn đường đọc/ghi hàng `tenants` ngoài membership.
+- **R-6 (Trung bình)** vẫn tồn tại về bản chất (role chủ bảng có thể tắt FORCE RLS) nhưng có kiểm soát bù đã
+  chứng minh: api/worker **từ chối khởi động** khi phát hiện bảng mất FORCE RLS, nên không rò dữ liệu âm thầm.
+- **R-1 (Trung bình)** là rủi ro "lộ secret" — không triệt tiêu bằng code; đã có công cụ + quy trình xoay khoá.

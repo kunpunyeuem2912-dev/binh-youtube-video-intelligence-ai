@@ -215,4 +215,26 @@ async def verify_runtime_role(engine: AsyncEngine) -> str:
             f"Role '{row['role']}' có quyền {', '.join(dangerous)}: API/worker phải dùng role "
             "ứng dụng không phải superuser, không BYPASSRLS, không CREATEROLE"
         )
+
+    async with engine.connect() as conn:
+        unprotected: list[str] = list(
+            (
+                await conn.execute(
+                    text(
+                        "SELECT c.relname FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = 'public' AND c.relkind = 'r' "
+                        "AND EXISTS (SELECT 1 FROM information_schema.columns col "
+                        "  WHERE col.table_schema = 'public' AND col.table_name = c.relname "
+                        "  AND col.column_name = 'tenant_id') "
+                        "AND NOT (c.relrowsecurity AND c.relforcerowsecurity)"
+                    )
+                )
+            ).scalars()
+        )
+    if unprotected:
+        raise RuntimeError(
+            "Bảng có tenant_id nhưng không bật FORCE ROW LEVEL SECURITY: "
+            f"{', '.join(sorted(unprotected))} — từ chối khởi động để không phục vụ dữ liệu không cách ly"
+        )
     return str(row["role"])

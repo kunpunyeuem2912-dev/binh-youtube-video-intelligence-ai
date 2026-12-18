@@ -259,3 +259,18 @@ Xác minh bảo mật cuối (2026-12-18) — chi tiết và bảng PASS/FAIL: `
 | Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |
 | CI | GitHub Actions run [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) trên `812be83` | ✅ 4/4 job success: Backend `201 passed in 26.18s`, Docs consistency, Security, Secret scan |
 | Fail-closed | Truy vấn với khoá ký sai | ✅ `verified_user=NULL`, 0 dòng, không 500 |
+
+## 10. Vòng 3 — đóng R-3 + guard FORCE RLS (2026-12-18)
+
+Yêu cầu: xử lý toàn bộ rủi ro còn lại trước khi merge. Chi tiết: `SECURITY_PLAN.md` §20, `SECURITY_VERIFICATION.md` §14.
+
+| # | Việc | Trạng thái | Bằng chứng |
+|---|---|---|---|
+| 1 | `tenants_self_select/update` đòi membership (`0007`) | ✅ xong | 0 dòng khi context trỏ tenant B; luồng đăng ký/mời vẫn 200/201 |
+| 2 | Guard khởi động chống mất FORCE RLS | ✅ xong | `test_startup_guard_refuses_table_without_force_rls` |
+| 3 | Công cụ xoay khoá ký | ✅ xong | `tools/rotate_rls_key.py` chạy trên DB test |
+| 4 | Chặn tạo object trong `public` bằng role phục vụ | ✅ xong | `test_app_roles_cannot_create_objects_in_public_schema` (3/3 denied) |
+| 5 | 6 test mới (37 test trong file xác minh) | ✅ xong | 37/37 PASS |
+| 6 | Toàn bộ suite | ✅ xong | **236 passed, 2 skipped** (238 test) |
+| 7 | Migration trống + nâng cấp + downgrade | ✅ xong | `0001→0007`; `0006→0007→0006→0007` giữ dữ liệu |
+| 8 | Stack thật + live verify | ✅ xong | `/health/ready` → `migrations: 0007`; live 12/12 PASS |

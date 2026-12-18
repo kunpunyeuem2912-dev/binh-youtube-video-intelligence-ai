@@ -79,7 +79,7 @@ python3 -c "import secrets,base64;print('SECRET_KEY='+secrets.token_urlsafe(48))
 # dán 3 giá trị vừa sinh vào .env
 docker compose up -d --build     # db + migrate + api + worker
 curl http://localhost:8000/api/v1/health/ready
-# {"status":"ok","database":"ok","migrations":"0006"}
+# {"status":"ok","database":"ok","migrations":"0007"}
 ```
 
 `RLS_SIGNING_KEY` là khoá HMAC ký identity context của RLS: API/worker ký `(user_id, tenant_id, exp)` cho mỗi

@@ -421,12 +421,12 @@ Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) 
 
 | ID | Rủi ro | Mức | Giảm thiểu |
 |---|---|---|---|
-| R-1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình (cần lộ secret) | Chỉ ở env runtime, không vào image/Git; xoay khoá bằng migration cập nhật `app_rls_secret` + deploy đồng thời; `gitleaks` trong CI |
+| R-1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình (cần lộ secret) | Chỉ ở env runtime, không vào image/Git; **`tools/rotate_rls_key.py`** để xoay khoá (kiểm tra quyền superuser/`app_definer`, cập nhật `app_rls_secret` trong transaction); `gitleaks` trong CI |
 | R-2 | Replay context trong TTL (`RLS_CONTEXT_TTL_SECONDS`, mặc định 900s) | Thấp | Context mới mỗi transaction; có thể giảm TTL |
-| R-3 | Có **chữ ký hợp lệ cho tenant X** thì đọc được hàng `tenants` của X (tên/slug) dù không phải thành viên, vì `tenants_self_select` chỉ so `id = app_current_tenant_id()` | Thấp | Chữ ký chỉ do ứng dụng phát hành **sau khi** kiểm tra membership (API trả 403 `MEMBERSHIP_INACTIVE`); mọi bảng dữ liệu vẫn đòi membership. Đã thử siết policy theo membership nhưng làm hỏng đăng ký (`INSERT … RETURNING` cần SELECT policy trước khi membership tồn tại) nên giữ nguyên và ghi nhận |
+| R-3 | Có **chữ ký hợp lệ cho tenant X** thì đọc được hàng `tenants` của X (tên/slug) dù không phải thành viên | ~~Thấp~~ **Đã đóng** | Migration `0007`: `tenants_self_select/update` đòi membership, chỉ mở ngoại lệ cho tenant **rỗng** (đăng ký) và lời mời đang chờ. Kiểm chứng: `test_switching_tenant_in_context_does_not_leak_other_tenant` (0 dòng), `test_tenants_policy_definition_requires_membership`, `test_register_and_invitation_accept_survive_tenant_hardening` |
 | R-4 | Chi phí xác minh: mỗi policy gọi hàm xác minh (HMAC + 1 dòng) | Thấp | Đo dev ~0,05 ms/lần; có thể cache theo transaction nếu Phase 2 tăng tải |
 | R-5 | `0006` cần credential mạnh (F-14) | Thấp | Chấp nhận, đã cô lập ở service `migrate` |
-| R-6 | `app_migrator` vẫn có thể `NO FORCE RLS` (chủ bảng) | Trung bình (cần credential) | Cô lập credential (F-1) + test phát hiện |
+| R-6 | `app_migrator` vẫn có thể `NO FORCE RLS` (chủ bảng) | Trung bình (cần credential) | Cô lập credential (F-1); **guard khởi động** của api/worker từ chối phục vụ nếu bất kỳ bảng `tenant_id` nào mất FORCE RLS (fail-closed, không rò dữ liệu âm thầm); test `test_startup_guard_refuses_table_without_force_rls` |
 | R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | Thấp (chỉ dev) | `tools/align_db_role_passwords.sh` + `TEST_*_DB_PASSWORD` trùng `.env` |
 
 ## 19. Xác minh bảo mật cuối trước khi merge PR #1 (2026-12-18)
@@ -444,3 +444,39 @@ Hai thay đổi code phát sinh từ vòng xác minh:
    `403 MEMBERSHIP_INACTIVE` thay vì `TENANT_SUSPENDED` (thông điệp sai lệch, cùng mã 403).
 2. `tests/isolation/test_final_verification.py`: kịch bản xác minh cuối (2 tenant × 2 user, worker scope, ma trận
    giả mạo chữ ký, xoay khoá, quyền role, quét policy toàn bộ bảng).
+
+## 20. Vòng 3 — đóng nốt rủi ro dữ liệu tenant và thêm guard (2026-12-18)
+
+Yêu cầu: không còn rủi ro **Critical/High**, và các rủi ro Thấp/Trung bình phải được xử lý hoặc có kiểm soát bù
+được chứng minh. Vòng này đóng R-3, thêm guard chống R-6, thêm công cụ cho R-1.
+
+### 20.1 Thay đổi
+
+| # | Thay đổi | File | Vì sao |
+|---|---|---|---|
+| 1 | `tenants_self_select/update` đòi membership; ngoại lệ chỉ cho tenant rỗng (đăng ký) và lời mời đang chờ | `backend/migrations/versions/0007_harden_tenants_visibility.py` | Đóng R-3: trước đây chỉ cần chữ ký hợp lệ cho tenant X là đọc được tên/slug của X |
+| 2 | Guard khởi động: api/worker từ chối chạy nếu có bảng `tenant_id` không bật `FORCE ROW LEVEL SECURITY` | `backend/app/db/session.py` (`verify_runtime_role`) | Giảm R-6: nếu ai đó (hoặc migration sai) tắt FORCE RLS, dịch vụ **không phục vụ** thay vì lặng lẽ rò dữ liệu |
+| 3 | Công cụ xoay khoá ký, kiểm tra quyền trước khi ghi | `tools/rotate_rls_key.py` | R-1: biến quy trình xoay khoá thành thao tác chạy được, có kiểm tra role |
+| 4 | 6 test mới (37 test trong file xác minh) | `tests/isolation/test_final_verification.py` | Chứng minh thay đổi trên và chống tái phát |
+
+### 20.2 Bằng chứng thực thi (vòng 3)
+
+| Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|
+| R-3 đã đóng | context ký của A trỏ tenant B: `SELECT count(*) FROM tenants` | **0 dòng** (trước: 1); `UPDATE tenants SET name` → **0 dòng**, tên B không đổi |
+| Không phá luồng thật | API: đăng ký (tenant rỗng) → mời → user thứ hai đăng ký → accept → login → danh sách member | **200/201**, member đúng 2 người |
+| Policy đúng định nghĩa | `pg_policies` của `tenants` phải chứa `app_authorized_tenant_ids` (+ `app_tenant_has_no_members`, `app_invitation_allows_membership` cho SELECT) | khớp |
+| Guard FORCE RLS | tạo bảng `zz_guard_probe (tenant_id uuid)` không bật RLS → `verify_runtime_role()` | `RuntimeError` nêu đúng tên bảng; sau khi bật FORCE RLS → trả `app_rw` |
+| Không tạo object trong `public` | `CREATE TABLE` bằng `app_rw`/`app_auth`/`app_worker` | `permission denied` (3/3). `app_migrator` giữ quyền tạo bảng — thuộc R-6, đã cô lập credential |
+| Xoay khoá | `tools/rotate_rls_key.py` trên DB test | cập nhật `app_rls_secret` thành công; chữ ký cũ chết, chữ ký mới hợp lệ (`test_key_rotation_invalidates_old_signatures`) |
+| Migration | DB trống `0001→0007`; DB có dữ liệu `0006→0007`; `0007→0006→0007` | 7 migration, `rev=0007`, 20 bảng, 19 FORCE RLS, 25 policy; dữ liệu 2/2/2 giữ nguyên; downgrade trả policy cũ |
+| Toàn bộ test | `pytest -q` | **236 passed, 2 skipped** (238 test) |
+| Stack thật | `docker compose restart` + `/health/ready` | `{"status":"ok","database":"ok","migrations":"0007"}`; live verify 12/12 PASS |
+
+### 20.3 Kết luận vòng 3
+
+- **Critical/High: 0.**
+- R-3 **đã đóng** (không còn đường đọc hàng `tenants` ngoài membership).
+- R-6 **Trung bình, có kiểm soát bù đã chứng minh**: chỉ role `app_migrator` (credential chỉ ở service `migrate`)
+  làm được, và mọi hành vi tắt FORCE RLS khiến api/worker **từ chối khởi động**.
+- R-1 **Trung bình**: có công cụ xoay khoá + quy trình; bản chất rủi ro là "lộ secret" nên không thể triệt tiêu bằng code.

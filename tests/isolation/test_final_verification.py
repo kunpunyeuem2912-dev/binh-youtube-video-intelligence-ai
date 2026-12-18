@@ -176,13 +176,10 @@ async def test_user_a_cannot_read_other_user_row_or_password_hash():
 
 
 async def test_switching_tenant_in_context_does_not_leak_other_tenant():
-    """Context đã ký trỏ sang tenant B (user A không phải thành viên): không dữ liệu nào của B lộ.
+    """Context đã ký trỏ sang tenant B (user A không phải thành viên): **không** dữ liệu nào của B lộ.
 
-    Ngoại lệ có chủ đích: hàng `tenants` của chính tenant trong context vẫn đọc được (chỉ tên/slug),
-    vì `tenants_self_select` chỉ so `id = app_current_tenant_id()`. Chữ ký cho tenant B chỉ có thể
-    do ứng dụng phát hành **sau khi** kiểm tra membership
-    (xem `test_api_token_with_foreign_tenant_claim_is_rejected`), và mọi bảng dữ liệu vẫn yêu cầu
-    membership. Ghi nhận ở SECURITY_PLAN §18.3 (R-3).
+    Từ `0007`, `tenants_self_select` đòi membership (hoặc tenant rỗng lúc đăng ký, hoặc lời mời
+    đang chờ) nên cả hàng `tenants` của B cũng không đọc được — R-3 đã đóng.
     """
     await _seed_scenario()
     engine = _engine("DATABASE_URL")
@@ -190,12 +187,67 @@ async def test_switching_tenant_in_context_does_not_leak_other_tenant():
         await set_user_context(conn, user_id=USER_A1, tenant_id=TENANT_B)
         assert await _count(conn, "SELECT count(*) FROM channels") == 0
         assert await _count(conn, "SELECT count(*) FROM background_jobs") == 0
-        assert await _count(conn, "SELECT count(*) FROM tenants") == 1  # chỉ hàng tenant trong context
+        assert await _count(conn, "SELECT count(*) FROM tenants") == 0
+        assert await _count(conn, "SELECT count(*) FROM tenants WHERE id = :b", b=TENANT_B) == 0
         # `memberships_select` cho phép thấy membership của chính mình (để chọn workspace khi login),
         # nhưng không thấy membership nào của tenant B.
         assert await _count(conn, "SELECT count(*) FROM memberships WHERE tenant_id = :b", b=TENANT_B) == 0
         assert await _count(conn, "SELECT count(*) FROM memberships") == 1
     await engine.dispose()
+
+
+async def test_tenant_row_is_readable_for_own_membership():
+    """Đối chứng: cùng user A nhưng context tenant A (có membership) vẫn đọc được hàng tenants của A."""
+    await _seed_scenario()
+    engine = _engine("DATABASE_URL")
+    async with engine.begin() as conn:
+        await set_user_context(conn, user_id=USER_A1, tenant_id=TENANT_A)
+        assert await _count(conn, "SELECT count(*) FROM tenants WHERE id = :a", a=TENANT_A) == 1
+        assert await _count(conn, "SELECT count(*) FROM tenants WHERE id = :b", b=TENANT_B) == 0
+    await engine.dispose()
+
+
+async def test_tenants_policy_definition_requires_membership():
+    """Policy `tenants_self_select/update` phải tham chiếu membership, không chỉ `id = context`."""
+    admin = _engine("MIGRATION_DATABASE_URL")
+    async with admin.begin() as conn:
+        rows = (
+            (
+                await conn.execute(
+                    text("SELECT policyname, qual, with_check FROM pg_policies WHERE tablename = 'tenants'")
+                )
+            )
+            .mappings()
+            .all()
+        )
+    await admin.dispose()
+
+    by_name = {row["policyname"]: row for row in rows}
+    assert set(by_name) == {"tenants_self_select", "tenants_self_insert", "tenants_self_update"}
+    for name in ("tenants_self_select", "tenants_self_update"):
+        assert "app_authorized_tenant_ids" in by_name[name]["qual"], name
+    assert "app_tenant_has_no_members" in by_name["tenants_self_select"]["qual"]
+    assert "app_invitation_allows_membership" in by_name["tenants_self_select"]["qual"]
+    assert "app_authorized_tenant_ids" in by_name["tenants_self_update"]["with_check"]
+
+
+async def test_tenant_row_not_writable_without_membership():
+    """UPDATE hàng `tenants` của B bằng context A: 0 dòng, tên B không đổi."""
+    await _seed_scenario()
+    engine = _engine("DATABASE_URL")
+    async with engine.begin() as conn:
+        await set_user_context(conn, user_id=USER_A1, tenant_id=TENANT_B)
+        changed = await conn.execute(
+            text("UPDATE tenants SET name = 'hijacked' WHERE id = :b RETURNING id"), {"b": TENANT_B}
+        )
+        assert changed.first() is None
+    await engine.dispose()
+
+    admin = _engine("MIGRATION_DATABASE_URL")
+    async with admin.begin() as conn:
+        name = (await conn.execute(text("SELECT name FROM tenants WHERE id = :b"), {"b": TENANT_B})).scalar()
+    await admin.dispose()
+    assert name == "Tenant B"
 
 
 # ----------------------------------------------------------------- 2. cross-tenant (API)
@@ -637,3 +689,92 @@ async def test_every_tenant_table_policy_has_no_worker_bypass():
         "tenants_self_insert",
         "tenants_self_update",
     }
+
+
+# ----------------------------------------------------------------- 7. harden bổ sung (vòng 3)
+async def test_app_roles_cannot_create_objects_in_public_schema():
+    """Role phục vụ request không được tạo bảng/function trong `public` (chặn chiếm `search_path`).
+
+    `app_migrator` là ngoại lệ có chủ đích: nó phải tạo bảng khi chạy migration (xem R-6).
+    """
+    for env_key in ("DATABASE_URL", "AUTH_DATABASE_URL", "WORKER_DATABASE_URL"):
+        engine = _engine(env_key)
+        async with engine.connect() as conn:
+            with pytest.raises(ProgrammingError):
+                await conn.execute(text("CREATE TABLE public.rls_probe_escape (id int)"))
+            await conn.rollback()
+        await engine.dispose()
+
+
+async def test_startup_guard_refuses_table_without_force_rls():
+    """Guard khởi động phải từ chối phục vụ nếu có bảng `tenant_id` không bật FORCE RLS (R-6)."""
+    from app.db.session import verify_runtime_role
+
+    admin = _engine("MIGRATION_DATABASE_URL")
+    async with admin.begin() as conn:
+        await conn.execute(text("CREATE TABLE IF NOT EXISTS zz_guard_probe (tenant_id uuid)"))
+    try:
+        engine = _engine("DATABASE_URL")
+        with pytest.raises(RuntimeError, match="zz_guard_probe"):
+            await verify_runtime_role(engine)
+        await engine.dispose()
+
+        async with admin.begin() as conn:
+            await conn.execute(text("ALTER TABLE zz_guard_probe ENABLE ROW LEVEL SECURITY"))
+            await conn.execute(text("ALTER TABLE zz_guard_probe FORCE ROW LEVEL SECURITY"))
+        engine = _engine("DATABASE_URL")
+        assert await verify_runtime_role(engine) == "app_rw"
+        await engine.dispose()
+    finally:
+        async with admin.begin() as conn:
+            await conn.execute(text("DROP TABLE IF EXISTS zz_guard_probe"))
+        await admin.dispose()
+
+
+async def test_register_and_invitation_accept_survive_tenant_hardening(client):
+    """Luồng thật vẫn chạy sau `0007`: đăng ký (tenant rỗng) và nhận lời mời (có membership)."""
+    suffix = uuid.uuid4().hex[:8]
+    owner_email = f"reg-owner-{suffix}@example.com"
+    member_email = f"reg-member-{suffix}@example.com"
+    password = "MatKhauRatManh123"
+
+    registered = await client.post(
+        "/api/v1/auth/register",
+        json={"email": owner_email, "password": password, "workspace_name": f"WS {suffix}"},
+    )
+    assert registered.status_code == 201, registered.text
+    owner = registered.json()
+
+    me = await client.get("/api/v1/auth/me", headers=auth_header(owner["access_token"]))
+    assert me.status_code == 200
+    assert owner["tenant_id"] in [t["id"] for t in me.json()["tenants"]]
+
+    invitation = await client.post(
+        "/api/v1/tenants/current/invitations",
+        json={"email": member_email, "role": "analyst"},
+        headers=auth_header(owner["access_token"]),
+    )
+    assert invitation.status_code == 201, invitation.text
+
+    joined = await client.post(
+        "/api/v1/auth/register",
+        json={"email": member_email, "password": password, "workspace_name": f"WS member {suffix}"},
+    )
+    assert joined.status_code == 201, joined.text
+    accepted = await client.post(
+        "/api/v1/auth/invitations/accept",
+        json={"token": invitation.json()["token"]},
+        headers=auth_header(joined.json()["access_token"]),
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": member_email, "password": password, "tenant_id": owner["tenant_id"]},
+    )
+    assert login.status_code == 200, login.text
+    members = await client.get(
+        "/api/v1/tenants/current/members", headers=auth_header(login.json()["access_token"])
+    )
+    assert members.status_code == 200
+    assert {row["email"] for row in members.json()} == {owner_email, member_email}
