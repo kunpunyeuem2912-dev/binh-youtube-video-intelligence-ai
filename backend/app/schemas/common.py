@@ -33,6 +33,7 @@ class HealthResponse(BaseModel):
 class ReadyResponse(BaseModel):
     status: str
     database: str
+    database_detail: str | None = None
     migrations: str | None = None
     storage: str = "ok"
     storage_detail: str | None = None

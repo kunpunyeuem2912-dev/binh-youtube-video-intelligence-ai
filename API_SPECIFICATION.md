@@ -71,7 +71,7 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | ID | Method | Path | Auth | Tenant scope | Tables | Mô tả |
 |---|---|---|---|---|---|---|
 | SYS-01 | GET | `/health` | public | none | - | Liveness, không chạm DB |
-| SYS-02 | GET | `/health/ready` | public | none | - | Readiness: DB + migration head + storage thật (S3 `head_bucket` / thư mục local) |
+| SYS-02 | GET | `/health/ready` | public | none | - | Readiness 3 tầng: DB + migration head + storage thật (S3 `head_bucket` / thư mục local); lỗi nào cũng trả `503` |
 | SYS-03 | GET | `/meta/limits` | access | current | `usage_ledger` | Giới hạn free tier và quota còn lại |
 | SYS-04 | GET | `/admin/audit-logs` | admin | all (đọc) | `audit_logs` | Nhật ký kiểm toán, chỉ platform admin |
 | AUTH-01 | POST | `/auth/register` | public | none → tạo mới | `users`, `tenants`, `memberships`, `refresh_tokens`, `audit_logs` | Đăng ký, tạo tenant + membership owner |
@@ -282,7 +282,16 @@ ngừng đẩy traffic (không hạ cấp thành cảnh báo).
 Phản hồi `200`:
 
 ```json
-{"status": "ok", "database": "ok", "migrations": "0009", "storage": "ok", "storage_detail": null}
+{"status": "ok", "database": "ok", "database_detail": null,
+ "migrations": "0009", "storage": "ok", "storage_detail": null}
+```
+
+Phản hồi `503` khi **database không truy cập được** (không được hạ thành `500`):
+
+```json
+{"status": "error", "database": "error",
+ "database_detail": "OperationalError: connection refused", "migrations": null,
+ "storage": "ok", "storage_detail": null}
 ```
 
 Phản hồi `503` khi bucket thiếu hoặc mất quyền:

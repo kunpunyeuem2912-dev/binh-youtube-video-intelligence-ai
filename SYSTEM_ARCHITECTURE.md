@@ -317,3 +317,14 @@ Chi tiết chi phí tiềm ẩn: xem `README.md` mục "Giới hạn và chi ph�
 - Không ước lượng doanh thu đối thủ thành con số cụ thể (chỉ có thể nêu khoảng nếu có nguồn công khai, gắn `estimated` + confidence thấp).
 - Không đưa API key vào frontend, không commit secret.
 - Không dùng dịch vụ trả phí mặc định; mọi tích hợp trả phí phải là tuỳ chọn do người vận hành bật.
+
+## 16. Vận hành: readiness, xoay khoá và diễn tập
+
+- **Readiness 3 tầng** (`SYS-02`): DB (`SELECT 1` + migration head) và storage thật. Mọi lỗi trả `503`
+  kèm `database_detail`/`storage_detail`; không bao giờ trả `500` cho tình huống hạ tầng, vì
+  orchestrator/load balancer chỉ hiểu `503` là "tạm thời ngừng đẩy traffic".
+- **Khoá mã hoá token OAuth**: `oauth_keyring()` đọc `OAUTH_TOKEN_ENC_KEYS` (JSON `id→base64`).
+  Mã hoá bằng khoá `OAUTH_TOKEN_ENC_KEY_ID`; giải mã theo `oauth_connections.token_key_id` nên xoay
+  khoá không làm mất token đã lưu. Xoá khoá còn tham chiếu → lỗi rõ ràng, không trả dữ liệu rác.
+- **Diễn tập vận hành**: `tools/ops_drill.py` chạy 20 hạng mục trên stack thật (backup/restore,
+  xoay khoá, readiness, phục hồi sự cố). Biên bản và runbook: `OPERATIONS_CHECKLIST.md`.

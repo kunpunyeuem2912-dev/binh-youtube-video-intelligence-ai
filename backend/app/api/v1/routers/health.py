@@ -33,21 +33,30 @@ async def ready(
     Storage hỏng (bucket thiếu, thiếu quyền, thư mục không ghi được) mà vẫn trả 200 sẽ khiến
     orchestrator tưởng instance khoẻ, trong khi mọi analysis sẽ fail ở bước ghi báo cáo.
     """
-    await db.execute(text("SELECT 1"))
-    revision = None
+    database_error: str | None = None
+    revision: str | None = None
     try:
+        await db.execute(text("SELECT 1"))
         revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
-    except Exception:  # noqa: BLE001 - chưa migrate thì bảng không tồn tại
-        revision = None
+    except Exception as exc:  # noqa: BLE001 - DB lỗi phải báo 503, không được thành 500
+        database_error = _describe_db_error(exc)
+        await db.rollback()
 
     storage_ok, storage_detail = await storage_health(settings)
-    if not storage_ok:
+    if database_error or not storage_ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return ReadyResponse(
             status="error",
-            database="ok",
+            database="error" if database_error else "ok",
+            database_detail=database_error,
             migrations=revision,
-            storage="error",
-            storage_detail=storage_detail,
+            storage="ok" if storage_ok else "error",
+            storage_detail=storage_detail or None,
         )
     return ReadyResponse(status="ok", database="ok", migrations=revision, storage="ok")
+
+
+def _describe_db_error(exc: Exception) -> str:
+    """Mô tả ngắn gọn, không lộ DSN/credential: loại lỗi + thông điệp driver."""
+    message = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    return f"{type(exc).__name__}: {message}"[:300]

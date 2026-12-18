@@ -224,3 +224,6 @@ __marimo__/
 .streamlit/secrets.toml
 # Đích backup ngoài khi chạy compose profile `backup` (không commit dữ liệu)
 backups-offsite/
+
+# Báo cáo diễn tập vận hành (sinh tự động, không commit)
+ops-drill-report.json

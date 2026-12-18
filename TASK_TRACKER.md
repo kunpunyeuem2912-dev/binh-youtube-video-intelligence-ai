@@ -490,3 +490,43 @@ chứng dùng PostgreSQL thật, S3 thật (S3Mock), socket SMTP thật, contain
 1. Phase 7: quan sát (metrics, alert tuổi backup), IaC cho bucket (versioning + lifecycle).
 2. Phase 6: hoàn thiện UI Report Center/Agent Center nếu còn thiếu so với đặc tả.
 3. Mở bán: checklist vận hành gồm diễn tập restore, xoay khoá, kiểm tra readiness 3 tầng.
+
+## 16. Kiểm thử vận hành (checklist trước Phase 7) — 2026-12-18
+
+### 16.1 Phạm vi
+
+| Nhóm | Hạng mục | Công cụ |
+|---|---|---|
+| Backup & Restore | BK-0…BK-5: seed dữ liệu, backup ra đích ngoài, SHA-256, restore DEV, retention, S3 + SSE | `tools/ops_drill.py` |
+| Security | SEC-1…SEC-6: quyền `.env`, quét secret trong log, xoay `SECRET_KEY`, mật khẩu DB, `RLS_SIGNING_KEY`, khoá OAuth | `tools/ops_drill.py` + `tests/integration/test_key_rotation.py` |
+| Readiness | RDY-1…RDY-4: 3 tầng khoẻ, DB dừng, bucket thiếu, storage không truy cập được | `tools/ops_drill.py` + `tests/integration/test_health.py` |
+| Failure recovery | FR-1…FR-4: worker dừng/khởi động lại, storage lỗi khi đọc báo cáo, log + email cảnh báo (SMTP thật) | `tools/ops_drill.py` |
+
+### 16.2 Kết quả
+
+| Hạng mục | Trạng thái |
+|---|---|
+| 20/20 hạng mục của `ops_drill` | **PASS** |
+| `tests/integration/test_key_rotation.py` (7 test) | PASS |
+| `tests/integration/test_health.py` (6 test, có 2 test mới cho DB down) | PASS |
+| Toàn bộ test suite (local, không có S3/Redis) | 314 passed, 10 skipped |
+| `ruff check backend tests` / `ruff format --check backend tests` / `mypy` | Sạch (62 file) |
+
+Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPERATIONS_CHECKLIST.md`.
+
+### 16.3 Lỗi phát hiện và đã sửa
+
+| # | Lỗi | Mức | Khắc phục |
+|---|---|---|---|
+| OPS-1 | `/health/ready` trả `500` khi DB dừng (phải `503`) | Cao | `health.py` bọc kiểm tra DB, trả `503 database=error` + `database_detail`; thêm test hồi quy |
+| OPS-2 | Xoay `OAUTH_TOKEN_ENC_KEY` làm mất token đã lưu (chỉ 1 khoá) | Cao | Keyring `OAUTH_TOKEN_ENC_KEYS` + giải mã theo `oauth_connections.token_key_id`; 7 test với DB thật |
+| OPS-3 | `ops_drill` treo khi `docker compose run` trong script | Trung bình | Thêm `-T --no-deps`, `stdin=DEVNULL` |
+| OPS-4 | Container API phụ không lên với `docker run` trần | Trung bình | Dùng `docker compose run -d --no-deps` để kế thừa env |
+| OPS-5 | Email cảnh báo không tới SMTP trên host | Trung bình | Dùng gateway của docker network thay `--add-host` |
+| OPS-6 | Xoay khoá RLS chưa đồng bộ DB → API im lặng trả rỗng | Trung bình | Runbook §2.3 + test fail-closed; đề xuất cảnh báo bất thường ở Phase 7 |
+
+### 16.4 Việc tiếp theo
+
+1. Phase 7: metrics tuổi backup, cảnh báo đa kênh, IaC bucket (versioning + lifecycle).
+2. Đưa `ops_drill.py` vào lịch chạy định kỳ trên staging.
+3. Phase 6: rà soát UI Report Center/Agent Center so với đặc tả.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 
 from pydantic import field_validator
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
 
     OAUTH_TOKEN_ENC_KEY: str = ""
     OAUTH_TOKEN_ENC_KEY_ID: str = "v1"
+    OAUTH_TOKEN_ENC_KEYS: str = ""
 
     EMAIL_BACKEND: str = "console"
     EMAIL_FROM: str = "no-reply@localhost"
@@ -142,6 +144,19 @@ class Settings(BaseSettings):
             return "file"
         return ""
 
+    def oauth_key_ids(self) -> list[str]:
+        """Danh sách key id trong `OAUTH_TOKEN_ENC_KEYS`; JSON hỏng trả list rỗng."""
+        raw = self.OAUTH_TOKEN_ENC_KEYS.strip()
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return []
+        if not isinstance(parsed, dict):
+            return []
+        return [str(key) for key in parsed]
+
     @property
     def max_upload_bytes(self) -> int:
         return self.MAX_UPLOAD_MB * 1024 * 1024
@@ -168,6 +183,13 @@ class Settings(BaseSettings):
                 problems.append(
                     "MIGRATION_DATABASE_URL phải rỗng ở API/worker: "
                     "credential migration chỉ dành cho service migrate"
+                )
+            if self.OAUTH_TOKEN_ENC_KEYS.strip() and not self.oauth_key_ids():
+                problems.append("OAUTH_TOKEN_ENC_KEYS phải là JSON object id→base64")
+            if self.OAUTH_TOKEN_ENC_KEYS.strip() and self.OAUTH_TOKEN_ENC_KEY_ID not in self.oauth_key_ids():
+                problems.append(
+                    "OAUTH_TOKEN_ENC_KEY_ID phải nằm trong OAUTH_TOKEN_ENC_KEYS "
+                    "(khoá đang dùng để mã hoá token OAuth)"
                 )
             if len(self.RLS_SIGNING_KEY) < MIN_RLS_KEY_LENGTH or self.RLS_SIGNING_KEY == DEV_RLS_SIGNING_KEY:
                 problems.append(

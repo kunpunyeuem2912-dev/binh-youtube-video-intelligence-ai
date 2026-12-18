@@ -19,6 +19,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [SECURITY_VERIFICATION.md](SECURITY_VERIFICATION.md) | Báo cáo xác minh bảo mật cuối: bảng PASS/FAIL, bằng chứng đo được, lệnh tái lập |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
 | [TASK_TRACKER.md](TASK_TRACKER.md) | 84 task, trạng thái, câu hỏi mở cần quyết định |
+| [OPERATIONS_CHECKLIST.md](OPERATIONS_CHECKLIST.md) | Checklist vận hành chạy lại được: backup/restore, xoay khoá, readiness 3 tầng, phục hồi sự cố, biên bản PASS/FAIL |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |
 
 ## Cấu trúc repository
@@ -34,7 +35,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 ├── ai_gateway/        # Gemini / mock / provider thay thế (Phase 2)
 ├── integrations/      # Google OAuth, YouTube Data API, YouTube Analytics (Phase 2)
 ├── tests/             # unit, integration, isolation (Phase 1+)
-├── tools/             # kiểm tra tài liệu, seed mock
+├── tools/             # kiểm tra tài liệu, seed mock, restore_storage, ops_drill
 └── docs/              # ADR, runbook
 ```
 

@@ -170,7 +170,7 @@ Quy tắc:
 3. **Không secret trong log.** Logger filter che các key khớp `(?i)(api[_-]?key|token|secret|password|authorization)`.
 4. **Không secret trong error response.** Message lỗi cho client là mã + mô tả nghiệp vụ.
 5. **CI**: `gitleaks detect` + `pip-audit` + `npm audit --audit-level=high` + `bandit`.
-6. **Xoay khoá**: `OAUTH_TOKEN_ENC_KEY` hỗ trợ nhiều key qua `OAUTH_TOKEN_ENC_KEY_ID`; quy trình: thêm key mới → chạy job `oauth.reencrypt` → xoá key cũ sau 30 ngày.
+6. **Xoay khoá**: `OAUTH_TOKEN_ENC_KEYS` giữ nhiều khoá theo id; token ghi kèm `oauth_connections.token_key_id` nên đổi khoá không làm mất token đã lưu. Quy trình đầy đủ và đã kiểm chứng: `OPERATIONS_CHECKLIST.md` §2.4. Chưa có job mã hoá lại hàng loạt — chỉ xoá khoá cũ sau khi đã xác nhận không còn bản ghi tham chiếu.
 7. **Least privilege theo container**: không dùng `env_file: .env` cho `api`/`worker`. Compose chỉ đọc `.env` để nội suy `${...}`; mỗi service khai báo đúng biến của mình, nên `MIGRATION_DATABASE_URL` (DSN role owner) và mật khẩu các role khác không bao giờ vào container runtime. Guard `Settings.validate_for_startup()` từ chối khởi động ở production nếu `MIGRATION_DATABASE_URL` khác rỗng; `verify_runtime_role()` từ chối role có `rolsuper`/`rolbypassrls`/`rolcreaterole`.
 
 ### 6.1 Bảng biến môi trường (khớp 1-1 với `.env.example`)
@@ -214,7 +214,8 @@ Quy tắc:
 | RLS_SIGNING_KEY | Khoá HMAC-SHA256 ký identity context RLS (≥ 32 byte); phải khớp `app_rls_secret` | yes |
 | RLS_CONTEXT_TTL_SECONDS | Thời sống của identity context đã ký (mặc định 900) | no |
 | OAUTH_TOKEN_ENC_KEY | Khoá AES-256-GCM (base64, 32 byte) | yes |
-| OAUTH_TOKEN_ENC_KEY_ID | ID phiên bản khoá để xoay vòng | no |
+| OAUTH_TOKEN_ENC_KEY_ID | ID phiên bản khoá đang dùng để mã hoá token OAuth | no |
+| OAUTH_TOKEN_ENC_KEYS | JSON map `id→base64` các khoá còn dùng để giải mã (xoay vòng khoá) | no |
 | FEATURE_MOCK_MODE | Cho phép chạy chế độ mock | no |
 | FEATURE_CHANNEL_ANALYTICS | Cho phép mode channel_owned | no |
 | FEATURE_COMPETITOR_MODE | Cho phép mode competitor | no |

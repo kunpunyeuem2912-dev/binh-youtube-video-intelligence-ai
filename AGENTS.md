@@ -229,3 +229,20 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
 Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,
 Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật mypy trong CI; rate limit đã có Redis
 (`REDIS_URL`), chỉ cần đặt biến khi chạy nhiều instance.
+
+## 9. Vận hành & diễn tập (Phase 5 vòng 8)
+
+- `tools/ops_drill.py`: 20 hạng mục PASS/FAIL trên stack thật, ghi `ops-drill-report.json` (đã gitignore).
+  Chạy: `sudo .venv/bin/python tools/ops_drill.py [--only BK|SEC|RDY|FR]`. Script tự đồng bộ credential
+  dev và chờ readiness trước khi kiểm tra.
+- Bài học khi viết script gọi Docker: `docker compose run` trong script **phải** có `-T` (nếu không sẽ
+  treo chờ TTY) và nên thêm `--no-deps`; muốn container phụ có đủ env thì dùng `docker compose run -d`
+  thay `docker run`; container → SMTP trên host phải dùng gateway của network
+  (`docker network inspect byvia_default -f '{{(index .IPAM.Config 0).Gateway}}'`) vì `compose run`
+  không nhận `--add-host`.
+- Readiness không được để exception DB thoát ra ngoài: phải bắt và trả `503 database=error`
+  (+`database_detail`), nếu không LB coi là lỗi ứng dụng.
+- Khoá OAuth: `OAUTH_TOKEN_ENC_KEYS` (JSON map) + `oauth_connections.token_key_id`. Khi xoay, thêm khoá
+  mới và đổi `OAUTH_TOKEN_ENC_KEY_ID`, **giữ** khoá cũ trong map đến khi không còn bản ghi tham chiếu.
+- Sau khi chạy `pytest`, mật khẩu role DB dev bị đặt lại → chạy
+  `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi restart api/worker.
