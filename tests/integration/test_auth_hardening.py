@@ -144,3 +144,80 @@ async def test_suspended_tenant_is_blocked(client):
     response = await client.get("/api/v1/tenants/current", headers=auth_header(body["access_token"]))
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "TENANT_SUSPENDED"
+
+
+async def test_locked_account_blocks_valid_token(client):
+    """Access token còn hạn nhưng user bị khoá → từ chối ngay."""
+    body = await _register(client, "locked@example.com")
+    headers = auth_header(body["access_token"])
+    assert (await client.get("/api/v1/tenants/current", headers=headers)).status_code == 200
+
+    conn = await admin_connection()
+    try:
+        await conn.execute("UPDATE users SET status = 'locked' WHERE id = $1", body["user"]["id"])
+    finally:
+        await conn.close()
+
+    blocked = await client.get("/api/v1/tenants/current", headers=headers)
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "ACCOUNT_DISABLED"
+
+
+async def test_deleted_account_blocks_valid_token(client):
+    body = await _register(client, "deleted@example.com")
+    conn = await admin_connection()
+    try:
+        await conn.execute("UPDATE users SET status = 'deleted' WHERE id = $1", body["user"]["id"])
+    finally:
+        await conn.close()
+
+    response = await client.get("/api/v1/tenants/current", headers=auth_header(body["access_token"]))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_DISABLED"
+
+
+async def test_lockout_window_blocks_valid_token(client):
+    body = await _register(client, "lockout-window@example.com")
+    conn = await admin_connection()
+    try:
+        await conn.execute(
+            "UPDATE users SET locked_until = $1 WHERE id = $2",
+            datetime.now(UTC) + timedelta(minutes=10),
+            body["user"]["id"],
+        )
+    finally:
+        await conn.close()
+
+    response = await client.get("/api/v1/tenants/current", headers=auth_header(body["access_token"]))
+    assert response.status_code == 423
+    assert response.json()["error"]["code"] == "ACCOUNT_LOCKED"
+
+
+async def test_unlocking_restores_access(client):
+    body = await _register(client, "unlock@example.com")
+    conn = await admin_connection()
+    try:
+        await conn.execute("UPDATE users SET status = 'locked' WHERE id = $1", body["user"]["id"])
+        await conn.execute(
+            "UPDATE users SET status = 'active', locked_until = NULL WHERE id = $1",
+            body["user"]["id"],
+        )
+    finally:
+        await conn.close()
+
+    response = await client.get("/api/v1/tenants/current", headers=auth_header(body["access_token"]))
+    assert response.status_code == 200
+
+
+async def test_refresh_rejected_when_account_locked(client):
+    body = await _register(client, "refresh-locked@example.com")
+    conn = await admin_connection()
+    try:
+        await conn.execute("UPDATE users SET status = 'locked' WHERE id = $1", body["user"]["id"])
+    finally:
+        await conn.close()
+
+    csrf = client.cookies.get("csrf_token")
+    response = await client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ACCOUNT_DISABLED"

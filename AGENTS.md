@@ -9,8 +9,9 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 ## 2. Trạng thái hiện tại
 
 - **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
-- Backend chạy thật: FastAPI + 18 bảng ORM + 2 migration (schema, RLS) + auth + tenancy/RBAC + lời mời + quota + worker job.
-- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, 67 test xanh.
+- Backend chạy thật: FastAPI + 18 bảng ORM + 3 migration (schema, RLS, least privilege) + auth + tenancy/RBAC + lời mời + quota + worker job.
+- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, **97 test** (95 + 2 test Redis).
+- CI có 4 job: Backend (ruff + 97 test với PostgreSQL 16 + Redis 7), Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks).
 - CI chạy trên `pull_request` và push vào `main`; PR #1 đã xanh thật (`67 passed`). Push lên nhánh tính năng
   KHÔNG tạo run — đừng kết luận CI từ việc không thấy run.
 - **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
@@ -66,6 +67,17 @@ python3 tools/check_docs_consistency.py
 7. `set_rls_context()` phải gọi TRƯỚC truy vấn đầu tiên của session; gọi sau `db.get(...)` thì context không có tác dụng
    (đã từng gây lỗi MEMBERSHIP_INACTIVE, nay có test RBAC bắt được).
 8. Role `app_rw`/`app_auditor` là cấp cluster: migration downgrade cố ý KHÔNG drop role để không phá database khác.
+9. `users`/`tenants` có RLS theo hàng (migration `0003`): `app_rw` chỉ thấy chính user (`app.user_id`) và tenant hiện tại
+   (`app.tenant_id`). Muốn đọc toàn cục phải dùng hàm `SECURITY DEFINER` trong `app/db/functions.py` — đừng thêm
+   `select(User)`/`select(Tenant)` mới vào service (sẽ trả 0 dòng chứ không báo lỗi, dễ gây bug âm thầm).
+10. Mọi hàm `SECURITY DEFINER` phải `SET search_path = public, pg_temp` và `REVOKE ALL ... FROM PUBLIC` rồi mới
+   `GRANT EXECUTE TO app_rw`; test `test_db_privileges.py` kiểm tra điều này.
+11. Đăng ký tài khoản phải sinh `id` phía client (uuid4) và `apply_rls(...)` TRƯỚC khi INSERT user/tenant vì policy
+   `WITH CHECK` yêu cầu `id = app.user_id` / `id = app.tenant_id`.
+12. Worker không được `SELECT id FROM tenants` (RLS chặn); dùng `worker_tenant_ids_with_jobs()`.
+13. `get_principal` kiểm tra `users.status`/`locked_until` mỗi request → token còn hạn vẫn bị chặn khi tài khoản bị khoá.
+14. Bandit B105 báo nhầm enum (`LLM_TOKEN_IN`) → dùng `# nosec B105` kèm lý do, không tắt cả rule.
+15. `pip-audit` fail khi dependency có CVE: nâng version trong `requirements.txt` (đã nâng `cryptography` lên `>=50,<51`).
 
 ## 6. Môi trường phát triển hiện tại
 
@@ -117,5 +129,5 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
 ## 9. Việc cần làm tiếp
 
 Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,
-Google OAuth, AI gateway, video engine). Các việc kỹ thuật còn nợ: bật mypy/bandit/pip-audit/gitleaks trong CI,
-thay rate limiter in-process bằng Redis khi scale ngang.
+Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật mypy trong CI; rate limit đã có Redis
+(`REDIS_URL`), chỉ cần đặt biến khi chạy nhiều instance.

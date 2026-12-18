@@ -33,6 +33,10 @@ os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"
 os.environ["STORAGE_BACKEND"] = "local"
 os.environ["EMAIL_BACKEND"] = "console"
 os.environ["LOG_LEVEL"] = "WARNING"
+# Ứng dụng dùng limiter in-process khi test (state Redis dùng chung sẽ gây 429 chéo giữa test);
+# test Redis riêng đọc TEST_REDIS_URL.
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "")
+os.environ["REDIS_URL"] = ""
 
 TABLES = (
     "agent_artifacts",
@@ -97,10 +101,12 @@ def prepare_database():
 
 @pytest.fixture(autouse=True)
 def clean_state():
-    from app.core.rate_limit import rate_limiter
+    from app.core.rate_limit import InMemoryRateLimiter, get_rate_limiter
 
     asyncio.run(_truncate_all())
-    rate_limiter.reset()
+    limiter = get_rate_limiter()
+    if isinstance(limiter, InMemoryRateLimiter):
+        limiter.reset()
     yield
 
 

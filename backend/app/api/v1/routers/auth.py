@@ -6,16 +6,16 @@ import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.errors import UnauthorizedError
 from app.core.net import client_ip
-from app.core.rate_limit import AUTH_RATE_LIMIT_PER_MINUTE, rate_limiter
+from app.core.rate_limit import AUTH_RATE_LIMIT_PER_MINUTE, get_rate_limiter
 from app.db.deps import CurrentPrincipal, Principal, get_principal
+from app.db.functions import my_workspaces
 from app.db.session import apply_rls, get_db
-from app.models.identity import Membership, Tenant, User
+from app.models.identity import User
 from app.schemas.auth import (
     AcceptInvitationRequest,
     ForgotPasswordRequest,
@@ -40,9 +40,9 @@ CSRF_HEADER = "X-CSRF-Token"
 COOKIE_PATH = "/api/v1/auth"
 
 
-def _rate_limit(request: Request, settings: Settings, scope: str) -> str:
+async def _rate_limit(request: Request, settings: Settings, scope: str) -> str:
     ip = client_ip(request, settings)
-    rate_limiter.check(f"{scope}:{ip}", limit=AUTH_RATE_LIMIT_PER_MINUTE)
+    await get_rate_limiter(settings).check(f"{scope}:{ip}", limit=AUTH_RATE_LIMIT_PER_MINUTE)
     return ip
 
 
@@ -96,7 +96,7 @@ async def register(
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
-    ip = _rate_limit(request, settings, "register")
+    ip = await _rate_limit(request, settings, "register")
     user, _tenant, session = await auth_service.register(
         db, settings, payload, ip=ip, user_agent=request.headers.get("user-agent")
     )
@@ -112,7 +112,7 @@ async def login(
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
-    ip = _rate_limit(request, settings, "login")
+    ip = await _rate_limit(request, settings, "login")
     user, session = await auth_service.login(
         db, settings, payload, ip=ip, user_agent=request.headers.get("user-agent")
     )
@@ -128,7 +128,7 @@ async def refresh(
     settings: Annotated[Settings, Depends(get_settings)],
     payload: RefreshRequest | None = None,
 ) -> TokenResponse:
-    ip = _rate_limit(request, settings, "refresh")
+    ip = await _rate_limit(request, settings, "refresh")
     cookie_token = request.cookies.get(REFRESH_COOKIE)
     body_token = payload.refresh_token if payload else None
     raw = body_token or cookie_token
@@ -178,16 +178,9 @@ async def me(
     if user is None:
         raise UnauthorizedError("Không tìm thấy người dùng.", code="USER_NOT_FOUND")
     await apply_rls(db, user_id=user.id)
-    rows = (
-        await db.execute(
-            select(Membership, Tenant)
-            .join(Tenant, Tenant.id == Membership.tenant_id)
-            .where(Membership.user_id == user.id, Membership.status == "active")
-        )
-    ).all()
     tenants = [
-        TenantSummary(id=tenant.id, name=tenant.name, slug=tenant.slug, role=membership.role)
-        for membership, tenant in rows
+        TenantSummary(id=item.tenant_id, name=item.name, slug=item.slug, role=item.role)
+        for item in await my_workspaces(db)
     ]
     return MeResponse(
         user=UserOut.model_validate(user),
@@ -204,7 +197,7 @@ async def forgot_password(
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> MessageResponse:
-    ip = _rate_limit(request, settings, "forgot")
+    ip = await _rate_limit(request, settings, "forgot")
     await auth_service.request_password_reset(db, settings, payload.email, get_email_sender(settings), ip=ip)
     await db.commit()
     return MessageResponse(message="Nếu email tồn tại, hướng dẫn đặt lại mật khẩu đã được gửi.")
@@ -217,7 +210,7 @@ async def reset_password(
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> MessageResponse:
-    ip = _rate_limit(request, settings, "reset")
+    ip = await _rate_limit(request, settings, "reset")
     await auth_service.reset_password(db, settings, payload.token, payload.new_password, ip=ip)
     await db.commit()
     return MessageResponse(message="Đã đặt lại mật khẩu. Vui lòng đăng nhập lại.")

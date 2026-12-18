@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 import jwt
@@ -13,10 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.errors import ForbiddenError, UnauthorizedError
+from app.core.errors import ForbiddenError, LockedError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.db.session import get_db, get_session_factory, set_rls_context
-from app.models.identity import Membership, Tenant
+from app.models.identity import Membership, Tenant, User
 
 ROLE_RANK = {"viewer": 1, "analyst": 2, "admin": 3, "owner": 4}
 
@@ -62,6 +63,15 @@ async def get_principal(
 
     # Context phải được đặt TRƯỚC truy vấn đầu tiên: RLS chỉ áp dụng ở after_begin.
     set_rls_context(db, tenant_id=tenant_id, user_id=user_id)
+    user = await db.get(User, user_id)
+    if user is None or user.status != "active":
+        raise ForbiddenError("Tài khoản đã bị khoá hoặc tạm ngưng.", code="ACCOUNT_DISABLED")
+    if user.locked_until is not None and user.locked_until > datetime.now(UTC):
+        raise LockedError(
+            "Tài khoản đang tạm khoá do đăng nhập sai nhiều lần.",
+            details={"locked_until": user.locked_until.isoformat()},
+        )
+
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None or tenant.status != "active":
         raise ForbiddenError("Workspace đã bị tạm ngưng.", code="TENANT_SUSPENDED")

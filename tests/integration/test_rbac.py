@@ -172,3 +172,30 @@ async def test_tenant_id_in_body_cannot_retarget_request(client):
 
     tenant_b = await client.get("/api/v1/tenants/current", headers=auth_header(b["access_token"]))
     assert tenant_b.json()["name"] == "Workspace B RBAC"
+
+
+async def test_me_lists_all_workspaces_of_user(client):
+    """my_workspaces(): user thuộc 2 workspace vẫn thấy đủ, không lộ workspace người khác."""
+    first = await _register(client, "multi@rbac.example.com", "Workspace Một")
+    other = await _register(client, "owner-multi@rbac.example.com", "Workspace Hai")
+
+    invitation = await client.post(
+        "/api/v1/tenants/current/invitations",
+        json={"email": "multi@rbac.example.com", "role": "analyst"},
+        headers=auth_header(other["access_token"]),
+    )
+    assert invitation.status_code == 201
+    accepted = await client.post(
+        "/api/v1/auth/invitations/accept",
+        json={"token": invitation.json()["token"]},
+        headers=auth_header(first["access_token"]),
+    )
+    assert accepted.status_code == 200
+
+    me = await client.get("/api/v1/auth/me", headers=auth_header(first["access_token"]))
+    assert me.status_code == 200
+    names = sorted(item["name"] for item in me.json()["tenants"])
+    assert names == ["Workspace Hai", "Workspace Một"]
+
+    me_other = await client.get("/api/v1/auth/me", headers=auth_header(other["access_token"]))
+    assert [item["name"] for item in me_other.json()["tenants"]] == ["Workspace Hai"]

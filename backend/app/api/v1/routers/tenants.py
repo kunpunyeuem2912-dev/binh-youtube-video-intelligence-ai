@@ -47,15 +47,15 @@ async def list_members(principal: CurrentPrincipal, db: TenantDb) -> list[Member
     rows = await tenancy.list_members(db, principal.tenant_id)
     return [
         MemberOut(
-            id=membership.id,
-            user_id=user.id,
-            email=user.email,
-            full_name=user.full_name,
-            role=membership.role,
-            status=membership.status,
-            created_at=membership.created_at,
+            id=row.membership.id,
+            user_id=row.user.id,
+            email=row.user.email,
+            full_name=row.user.full_name,
+            role=row.membership.role,
+            status=row.membership.status,
+            created_at=row.membership.created_at,
         )
-        for membership, user in rows
+        for row in rows
     ]
 
 

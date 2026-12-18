@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 pytestmark = pytest.mark.asyncio
+
+
+def _head_revision() -> str:
+    """Revision head thật từ thư mục migration, không hard-code."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    backend = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "backend"))
+    config = Config(os.path.join(backend, "alembic.ini"))
+    config.set_main_option("script_location", os.path.join(backend, "migrations"))
+    return ScriptDirectory.from_config(config).get_current_head()
 
 
 async def test_health_ok(client):
@@ -19,7 +32,7 @@ async def test_ready_reports_migration(client):
     response = await client.get("/api/v1/health/ready")
     assert response.status_code == 200
     assert response.json()["database"] == "ok"
-    assert response.json()["migrations"] == "0002"
+    assert response.json()["migrations"] == _head_revision()
 
 
 async def test_security_headers_and_request_id(client):

@@ -99,8 +99,8 @@ class ReportFormat(StrEnum):
 
 class UsageKind(StrEnum):
     YOUTUBE_UNIT = "youtube_unit"
-    LLM_TOKEN_IN = "llm_token_in"
-    LLM_TOKEN_OUT = "llm_token_out"
+    LLM_TOKEN_IN = "llm_token_in"  # nosec B105 - tên enum, không phải mật khẩu
+    LLM_TOKEN_OUT = "llm_token_out"  # nosec B105 - tên enum, không phải mật khẩu
     ANALYSIS_RUN = "analysis_run"
 
 

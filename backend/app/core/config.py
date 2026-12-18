@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "secret", "dev"}
@@ -13,6 +14,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     APP_ENV: str = "development"
+    REDIS_URL: str | None = None
+    RATE_LIMIT_FAIL_CLOSED: bool = False
     APP_NAME: str = "Binh YouTube Video Intelligence AI"
     APP_BASE_URL: str = "http://localhost:8000"
     FRONTEND_BASE_URL: str = "http://localhost:5173"
@@ -50,6 +53,14 @@ class Settings(BaseSettings):
     FEATURE_CHANNEL_ANALYTICS: bool = True
     FEATURE_COMPETITOR_MODE: bool = True
     FEATURE_THUMBNAIL_VISION: bool = False
+
+    @field_validator("TRUSTED_PROXY", mode="before")
+    @classmethod
+    def _empty_proxy_is_zero(cls, value: object) -> object:
+        """.env.example để trống `TRUSTED_PROXY=` (nghĩa là không tin proxy) → 0."""
+        if isinstance(value, str) and not value.strip():
+            return 0
+        return value
 
     @property
     def is_production(self) -> bool:

@@ -406,7 +406,9 @@ Bất biến: mỗi lần refresh tạo bản ghi mới và set `used_at` cho b�
 
 ## 5. Row-Level Security
 
-Áp dụng cho **16 bảng** có `tenant_id` (tất cả trừ `tenants` và `users`).
+Áp dụng cho **16 bảng** có `tenant_id` (tất cả trừ `tenants` và `users`) ở migration `0002`, và bổ sung 2 bảng toàn cục
+`users`/`tenants` ở migration `0003` — tổng **18 bảng** được bật RLS với **22 policy**
+(16 `tenant_isolation` + 3 policy tự thân trên `users` + 3 policy tự thân trên `tenants`).
 
 ```sql
 -- Chạy một lần trong migration 0002_rls
@@ -426,6 +428,40 @@ Quy tắc vận hành:
 - Nếu `app.tenant_id` rỗng → policy trả 0 dòng (fail-closed).
 - Test bắt buộc: tenant A không đọc được 1 dòng nào của tenant B trên cả 16 bảng.
 - `audit_logs` có policy riêng: `app_rw` chỉ thấy dòng cùng tenant; dòng `tenant_id IS NULL` chỉ đọc được bằng role `app_auditor` (dùng cho SYS-04).
+
+### 5.1 Bảng toàn cục `users` và `tenants` (migration `0003`)
+
+Hai bảng này không có `tenant_id` nên policy `tenant_isolation` không dùng được. Thay vào đó:
+
+```sql
+-- users: chỉ thấy chính mình
+CREATE POLICY users_self_select ON users FOR SELECT USING (id = app_current_user_id());
+CREATE POLICY users_self_insert ON users FOR INSERT WITH CHECK (id = app_current_user_id());
+CREATE POLICY users_self_update ON users FOR UPDATE
+  USING (id = app_current_user_id()) WITH CHECK (id = app_current_user_id());
+REVOKE DELETE, TRUNCATE ON users FROM app_rw;
+
+-- tenants: chỉ thấy tenant hiện tại
+CREATE POLICY tenants_self_select ON tenants FOR SELECT USING (id = app_current_tenant_id());
+CREATE POLICY tenants_self_insert ON tenants FOR INSERT WITH CHECK (id = app_current_tenant_id());
+CREATE POLICY tenants_self_update ON tenants FOR UPDATE
+  USING (id = app_current_tenant_id()) WITH CHECK (id = app_current_tenant_id());
+REVOKE DELETE, TRUNCATE ON tenants FROM app_rw;
+```
+
+Hệ quả: đăng ký tài khoản sinh `id` phía client và đặt `app.user_id`/`app.tenant_id` trước khi `INSERT`
+(điều kiện `WITH CHECK`). Mọi nhu cầu đọc toàn cục dùng hàm `SECURITY DEFINER` (pin `search_path`):
+
+| Hàm | Trả về | Dùng ở |
+|---|---|---|
+| `auth_user_by_email(citext)` | 1 user theo email: `id, email, full_name, status, is_email_verified, password_hash, failed_login_count, locked_until, last_login_at` | đăng nhập, quên mật khẩu, kiểm tra email trùng, mời thành viên |
+| `auth_tenant_slug_exists(text)` | boolean | sinh slug workspace |
+| `tenant_member_directory()` | `id, email, full_name, status` của thành viên tenant hiện tại | TEN-03 (không đọc `users`) |
+| `my_workspaces()` | `tenant_id, name, slug, role` của user hiện tại | AUTH-07 `/auth/me` |
+| `worker_tenant_ids_with_jobs()` | tenant có job đến hạn | worker `background_jobs` |
+
+Rủi ro tồn dư: `auth_user_by_email` trả `password_hash` cho **một** email cụ thể (bắt buộc để xác thực mật khẩu);
+không có đường đọc hàng loạt.
 
 ## 6. Chỉ mục và hiệu năng
 
@@ -459,7 +495,8 @@ Quy tắc vận hành:
 |---|---|
 | `0001_initial` | Extensions (`pgcrypto`, `citext`), 18 bảng, enum, index, trigger `updated_at` |
 | `0002_rls` | Bật RLS + policy cho 16 bảng, tạo role `app_rw` và `app_auditor` |
-| `0003_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) |
+| `0003_least_privilege` | RLS theo hàng cho `users`/`tenants`, 6 policy, thu hồi `DELETE`, 5 hàm `SECURITY DEFINER` |
+| `0004_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
 Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (không hardcode).
 
@@ -486,3 +523,6 @@ Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (kh�
   `upgrade head → downgrade base → upgrade head` chạy được mà không phá database dev/test khác.
 - **Đã kiểm chứng tự động**: migration đảo ngược, không lệch cột giữa ORM và DB, và 12 enum khớp `pg_enum`
   (`tests/integration/test_migrations.py`).
+- **`0003` không xoá dữ liệu**: chỉ bật RLS, tạo policy, thu hồi `DELETE`, tạo hàm. Downgrade khôi phục đúng quyền
+  mà `0002` đã cấp. `tests/integration/test_migration_safety.py` chặn `DROP ROLE`/`DROP DATABASE`/`DROP SCHEMA`/
+  `TRUNCATE TABLE`/`DELETE FROM` trong mọi migration và chặn `DROP TABLE` trong downgrade của `0002`/`0003`.

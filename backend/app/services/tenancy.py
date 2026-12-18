@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
@@ -10,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security import new_opaque_token, sha256_hex
-from app.models.identity import Invitation, Membership, Tenant, User
+from app.db.functions import MemberDirectoryEntry, member_directory, user_by_email
+from app.models.identity import Invitation, Membership, Tenant
 from app.schemas.tenant import InvitationCreate, TenantUpdate
 from app.services import audit
 
@@ -44,14 +46,25 @@ async def update_tenant(
     return tenant
 
 
-async def list_members(db: AsyncSession, tenant_id: uuid.UUID) -> list[tuple[Membership, User]]:
-    rows = await db.execute(
-        select(Membership, User)
-        .join(User, User.id == Membership.user_id)
-        .where(Membership.tenant_id == tenant_id)
-        .order_by(Membership.created_at)
-    )
-    return list(rows.all())
+@dataclass(frozen=True)
+class MemberRow:
+    membership: Membership
+    user: MemberDirectoryEntry
+
+
+async def list_members(db: AsyncSession, tenant_id: uuid.UUID) -> list[MemberRow]:
+    """Thành viên của tenant hiện tại; hồ sơ user lấy qua directory (không đọc bảng users)."""
+    directory = {entry.id: entry for entry in await member_directory(db)}
+    memberships = (
+        await db.scalars(
+            select(Membership).where(Membership.tenant_id == tenant_id).order_by(Membership.created_at)
+        )
+    ).all()
+    return [
+        MemberRow(membership=membership, user=directory[membership.user_id])
+        for membership in memberships
+        if membership.user_id in directory
+    ]
 
 
 async def _owner_count(db: AsyncSession, tenant_id: uuid.UUID) -> int:
@@ -123,7 +136,7 @@ async def create_invitation(
     if payload.role not in INVITABLE_ROLES:
         raise ConflictError("Không thể mời với role owner.", code="ROLE_NOT_INVITABLE")
 
-    existing_user = await db.scalar(select(User).where(User.email == email))
+    existing_user = await user_by_email(db, email)
     if existing_user is not None:
         membership = await db.scalar(
             select(Membership).where(

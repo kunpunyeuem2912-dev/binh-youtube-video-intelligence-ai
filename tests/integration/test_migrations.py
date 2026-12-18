@@ -132,7 +132,7 @@ async def test_migrations_are_reversible():
         await asyncio.to_thread(command.upgrade, config, "head")
         tables, policies, roles = await _scratch_stats()
         assert set(ALL_TABLES) <= tables
-        assert policies == len(TENANT_TABLES)
+        assert policies == len(TENANT_TABLES) + 6  # + users (3) và tenants (3)
         assert {"app_rw", "app_auditor"} <= roles
 
         await asyncio.to_thread(command.downgrade, config, "base")
@@ -145,7 +145,7 @@ async def test_migrations_are_reversible():
         await asyncio.to_thread(command.upgrade, config, "head")
         tables, policies, _ = await _scratch_stats()
         assert set(ALL_TABLES) <= tables
-        assert policies == len(TENANT_TABLES)
+        assert policies == len(TENANT_TABLES) + 6
     finally:
         os.environ["MIGRATION_DATABASE_URL"] = original_url
         get_settings.cache_clear()

@@ -12,11 +12,10 @@ import socket
 import sys
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import select
+from sqlalchemy import text
 
 from app.core.logging import configure_logging
 from app.db.session import session_scope
-from app.models.identity import Tenant
 from app.models.ops import BackgroundJob
 from app.services import jobs as jobs_service
 
@@ -29,9 +28,11 @@ def register_handler(kind: str, handler: Handler) -> None:
     HANDLERS[kind] = handler
 
 
-async def active_tenant_ids() -> list:
+async def tenants_with_due_jobs() -> list:
+    """Chỉ những tenant có job đến hạn — worker không đọc được toàn bộ bảng tenants."""
     async with session_scope() as db:
-        return list((await db.scalars(select(Tenant.id).where(Tenant.status == "active"))).all())
+        rows = await db.execute(text("SELECT tenant_id FROM worker_tenant_ids_with_jobs()"))
+        return list(rows.scalars().all())
 
 
 async def process_tenant(tenant_id, worker_id: str, max_jobs: int = 100) -> int:
@@ -57,7 +58,7 @@ async def process_tenant(tenant_id, worker_id: str, max_jobs: int = 100) -> int:
 async def run_once(worker_id: str | None = None) -> int:
     worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
     total = 0
-    for tenant_id in await active_tenant_ids():
+    for tenant_id in await tenants_with_due_jobs():
         total += await process_tenant(tenant_id, worker_id)
     return total
 

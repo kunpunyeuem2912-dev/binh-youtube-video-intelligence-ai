@@ -59,6 +59,11 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
 1. **Lớp token**: `tenant_id` của tài nguyên chỉ đến từ claim `tid`; không endpoint tài nguyên nào nhận `tenant_id` trong body/query (Pydantic `extra="forbid"`). Ngoại lệ duy nhất: `POST /auth/login` và `POST /auth/refresh` nhận `tenant_id` để **chọn** tenant, và luôn verify membership trước khi phát hành token.
 2. **Lớp ứng dụng**: mọi repository method bắt buộc tham số `tenant_id`; `TenantContext` được set bởi middleware, không đọc từ query param.
 3. **Lớp database**: RLS + `FORCE ROW LEVEL SECURITY`; `app.tenant_id` set bằng `SET LOCAL` trong transaction; thiếu biến → 0 dòng (fail-closed).
+4. **Lớp database cho bảng toàn cục** (`users`, `tenants` — không có `tenant_id`): migration `0003` bật RLS theo hàng.
+   Mỗi phiên chỉ thấy chính user của mình (`app.user_id`) và tenant hiện tại (`app.tenant_id`); `app_rw` **không có** quyền
+   `DELETE` trên hai bảng này. Nhu cầu tra cứu toàn cục đi qua 5 hàm `SECURITY DEFINER` (đã pin `search_path`), chỉ trả
+   đúng cột cần dùng: `auth_user_by_email`, `auth_tenant_slug_exists`, `tenant_member_directory`, `my_workspaces`,
+   `worker_tenant_ids_with_jobs`. Nhờ vậy một lỗ hổng SQL injection không đọc được danh sách người dùng/tenant toàn hệ thống.
 
 Test bắt buộc trong CI:
 
@@ -66,6 +71,10 @@ Test bắt buộc trong CI:
 - `test_tenant_isolation_writes`: tenant A `PATCH` membership của tenant B → `404`.
 - `test_rls_direct_sql`: kết nối bằng role `app_rw` không set `app.tenant_id` → `SELECT count(*) = 0`.
 - `test_id_enumeration`: 50 ID ngẫu nhiên → 100% `404`, không `403`.
+- `test_db_privileges.py`: `app_rw` không có context → 0 dòng ở `users`/`tenants`; chỉ thấy chính mình; không đọc được
+  tenant khác; không `DELETE`/`TRUNCATE`; không insert tenant lạ; 5 hàm definer pin `search_path`.
+- `test_locked_account_blocks_valid_token`: access token còn hạn nhưng user `locked` → `403 ACCOUNT_DISABLED`;
+  `locked_until` trong tương lai → `423 ACCOUNT_LOCKED`; refresh token cũng bị chặn.
 
 ## 6. Quản lý secret
 
@@ -120,7 +129,8 @@ Quy tắc:
 | RATE_LIMIT_PER_MINUTE | Số request/phút/tenant | no |
 | RATE_LIMIT_BURST | Burst cho phép | no |
 | JOB_EXECUTOR | inline hoặc worker | no |
-| REDIS_URL | Redis cho rate limit/queue (tuỳ chọn) | yes |
+| REDIS_URL | Redis cho rate limit (bắt buộc khi chạy nhiều instance) | yes |
+| RATE_LIMIT_FAIL_CLOSED | `true` = từ chối request khi Redis lỗi; mặc định fail-open | no |
 | TRUSTED_PROXY | Số hop proxy tin cậy để đọc `X-Forwarded-For`; rỗng = không tin proxy | no |
 | STORAGE_BACKEND | local hoặc s3 | no |
 | STORAGE_LOCAL_DIR | Thư mục lưu file upload/export | no |
@@ -179,6 +189,14 @@ Quy tắc:
 ## 11. Rate limit và bảo vệ quota
 
 - Rate limit theo IP cho auth, theo tenant cho phần còn lại (`RATE_LIMIT_PER_MINUTE`).
+- **Backend**: có `REDIS_URL` → dùng Redis (`INCR` + `EXPIRE`, cửa sổ 60 giây, bộ đếm dùng chung nên đúng khi chạy
+  nhiều instance). Không có → in-process (đúng **duy nhất** khi chạy 1 instance, log cảnh báo `rate_limit.backend`).
+  Giới hạn đã biết của bản in-process: mỗi tiến trình đếm riêng, restart là mất bộ đếm, và không chia sẻ giữa
+  `api`/`worker`. Khi scale ngang **bắt buộc** đặt `REDIS_URL`.
+- Redis lỗi giữa chừng → fail-open có log (vẫn còn khoá tài khoản + audit); đặt `RATE_LIMIT_FAIL_CLOSED=true`
+  để đổi sang fail-closed (từ chối request khi không kiểm tra được giới hạn).
+- Test: `tests/unit/test_rate_limit.py` (in-process + chọn backend) và `tests/integration/test_rate_limit_redis.py`
+  (2 instance chia sẻ bộ đếm; tự bỏ qua nếu không có Redis). CI chạy Redis service nên test này luôn thực thi.
 - Trước mỗi lần gọi YouTube API: kiểm tra `usage_ledger` hôm nay + `YOUTUBE_QUOTA_SAFETY_RATIO` → dừng ở 90% quota.
 - `search.list` bị chặn ở tầng code (không có hàm wrapper) để tránh đốt 100 units/lần.
 - Budget trong plan của Master Director: `max_llm_calls`, `max_youtube_units`, `max_seconds`.
@@ -204,19 +222,20 @@ Quy tắc:
 
 CORS: chỉ `FRONTEND_BASE_URL` (+ localhost dev), `allow_credentials=True`, method/header whitelist.
 
-## 14. CI security gate (Phase 1)
+## 14. CI security gate
 
-```bash
-ruff check backend agents video_engine ai_gateway integrations tests
-mypy backend agents ai_gateway integrations
-bandit -r backend agents ai_gateway integrations -ll
-pip-audit -r backend/requirements.txt
-gitleaks detect --no-git -v
-pytest tests -q
-# npm audit --audit-level=high --prefix frontend  (chỉ bật từ Phase 4 khi frontend tồn tại)
-```
+| Bước | Trạng thái | Ghi chú |
+|---|---|---|
+| `ruff check backend tests` | ✅ đang chạy | |
+| `ruff format --check backend tests` | ✅ đang chạy | |
+| `bandit -r backend/app -ll` | ✅ đang chạy | 0 phát hiện; 2 cảnh báo B105 giả (tên enum) đã `# nosec` có lý do |
+| `pip-audit -r backend/requirements.txt` | ✅ đang chạy | Đã nâng `cryptography` lên `>=50,<51` để vá PYSEC-2026-3552/3553/3554 và GHSA-537c-gmf6-5ccf |
+| `gitleaks` (gitleaks-action, `fetch-depth: 0`) | ✅ đang chạy | Quét toàn bộ lịch sử; local: 0 leak / 6 commit |
+| `pytest` (PostgreSQL 16 + Redis 7 service) | ✅ đang chạy | 97 test khi có Redis |
+| `mypy backend ...` | ⏳ Phase 2 | Chưa bật để không chặn Phase 1; type hints đã đầy đủ |
 
-Bất kỳ bước nào fail → không merge.
+Bất kỳ bước nào fail → không merge. Không có secret thật trong repo; `.env` bị `.gitignore` chặn và CI chỉ dùng
+biến môi trường của runner.
 
 ## 15. Checklist trước khi lên production
 

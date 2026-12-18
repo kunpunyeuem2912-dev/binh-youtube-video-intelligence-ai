@@ -17,7 +17,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [API_SPECIFICATION.md](API_SPECIFICATION.md) | 48 endpoint, xác thực, phân quyền, định dạng lỗi, SSE |
 | [SECURITY_PLAN.md](SECURITY_PLAN.md) | Mô hình mối đe doạ, mã hoá token OAuth, quản lý secret, runbook sự cố |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
-| [TASK_TRACKER.md](TASK_TRACKER.md) | 60 task, trạng thái, câu hỏi mở cần quyết định |
+| [TASK_TRACKER.md](TASK_TRACKER.md) | 65 task, trạng thái, câu hỏi mở cần quyết định |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |
 
 ## Cấu trúc repository
@@ -103,7 +103,7 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 ## Kiểm thử và chất lượng mã
 
 ```bash
-python -m pytest                      # 67 test: unit + integration + isolation (cần PostgreSQL 16)
+python -m pytest                      # 95 test + 2 test Redis (cần PostgreSQL 16; đặt TEST_REDIS_URL để chạy đủ 97)
 ruff check backend tests              # lint
 ruff format --check backend tests     # format
 python3 tools/check_docs_consistency.py

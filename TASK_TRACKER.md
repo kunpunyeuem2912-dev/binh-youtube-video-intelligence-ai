@@ -8,14 +8,14 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 11 | 11 | 0 | 0 | 0 |
+| P1 | 16 | 16 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
 | P5 | 6 | 0 | 0 | 6 | 0 |
 | P6 | 6 | 0 | 0 | 6 | 0 |
 | P7 | 5 | 0 | 0 | 5 | 0 |
-| **Tổng** | **60** | **20** | **0** | **40** | **0** |
+| **Tổng** | **65** | **25** | **0** | **40** | **0** |
 
 ## 2. Danh sách task
 
@@ -41,6 +41,11 @@
 | T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | done | T1-01 | `docker-compose.yml`, `backend/Dockerfile`, CI ruff + pytest + docs; image và container đã chạy thật |
 | T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | done | T1-03, T1-04 | 67 test xanh trên PostgreSQL thật: 12 cách ly tenant, 5 RLS trực tiếp, 3 migration/ORM, 7 RBAC, 10 gia cố bảo mật |
 | T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | done | T1-06 | `POST /auth/invitations/accept` + `services/tenancy.py`; hash một lần, TTL 7 ngày |
+| T1-12 | Least privilege DB cho `users`/`tenants`: RLS theo hàng + 5 hàm `SECURITY DEFINER` | P1 | done | T1-03 | `0003_least_privilege.py`: 6 policy, thu hồi `DELETE`, `app_current_user_id()/app_current_tenant_id()`, hàm `auth_user_by_email`, `auth_tenant_slug_exists`, `tenant_member_directory`, `my_workspaces`, `worker_tenant_ids_with_jobs`; `db/functions.py` |
+| T1-13 | Kiểm tra trạng thái tài khoản trên **mọi** request (locked/suspended, kể cả token còn hạn) | P1 | done | T1-06 | `db/deps.py`: `ACCOUNT_DISABLED` 403, `ACCOUNT_LOCKED` 423; refresh cũng bị chặn |
+| T1-14 | An toàn migration: không DROP ROLE/xoá dữ liệu, test tĩnh + roundtrip trước khi áp dụng | P1 | done | T1-03 | `tests/integration/test_migration_safety.py`: chặn `DROP ROLE/DATABASE/SCHEMA`, `TRUNCATE TABLE`, `DELETE FROM`, `DROP TABLE` trong downgrade, kiểm tra single head |
+| T1-15 | CI security gate: bandit, pip-audit, gitleaks | P1 | done | T1-09 | Job `Security (bandit + pip-audit)` và `Secret scan (gitleaks)`; nâng `cryptography>=50,<51` để vá 4 CVE; bandit 0 phát hiện |
+| T1-16 | Rate limit Redis cho nhiều instance + fallback in-process có cảnh báo | P1 | done | T1-07 | `core/rate_limit.py`: `RedisRateLimiter` (INCR/EXPIRE), `RATE_LIMIT_FAIL_CLOSED`, test 2 instance chia sẻ bộ đếm; CI chạy Redis 7 service |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -94,6 +99,11 @@
 | 2026-12-18 | P1 | Auth đầy đủ (register/login/refresh rotation/logout/reset), tenancy + RBAC, lời mời, quota, rate limit, worker job |
 | 2026-12-18 | P1 | Sửa 2 lỗi phát hiện qua test: `INSERT ... RETURNING` trên `audit_logs` toàn cục bị policy SELECT chặn; bộ đếm sai mật khẩu bị rollback khi raise |
 | 2026-12-18 | P1 | Docker image build + chạy container thật: `/health` và `/health/ready` trả `migrations: 0002` |
+| 2026-12-18 | P1 | Rà soát PR #1: 4 lỗi thật được sửa (RLS context sai thứ tự, tenant suspended, downgrade DROP ROLE, thiếu log 5xx) + 20 test mới |
+| 2026-12-18 | P1 | Least privilege `users`/`tenants`: RLS theo hàng + 5 hàm `SECURITY DEFINER`, worker không quét toàn bộ tenant |
+| 2026-12-18 | P1 | Kiểm tra trạng thái tài khoản mọi request; 9 test quyền DB, 8 test an toàn migration, 5 test khoá tài khoản |
+| 2026-12-18 | P1 | CI security gate: bandit + pip-audit + gitleaks; nâng cryptography 50.0.2 vá 4 CVE |
+| 2026-12-18 | P1 | Rate limit Redis cho nhiều instance + fallback in-process; test 2 instance chia sẻ bộ đếm |
 
 ## 4. Câu hỏi mở — ĐÃ CHỐT (2026-12-18)
 
@@ -125,25 +135,31 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 
 | Hạng mục | Lệnh | Kết quả |
 |---|---|---|
-| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1598 kiểm tra xanh |
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1700 kiểm tra xanh |
 | Lint | `ruff check backend tests` | ✅ 0 lỗi |
-| Format | `ruff format --check backend tests` | ✅ 55 file đã chuẩn |
-| Test | `python -m pytest` | ✅ 67 passed (unit 17, integration 38, isolation 12) |
-| Migration đảo ngược | test `upgrade head → downgrade base → upgrade head` trên DB riêng | ✅ 18 bảng/16 policy tái tạo đúng |
+| Format | `ruff format --check backend tests` | ✅ 63 file đã chuẩn |
+| Test | `python -m pytest` | ✅ 95 passed + 2 skipped (không có Redis); **97 passed** khi có `TEST_REDIS_URL` (unit 22, integration 54, isolation 21) |
+| Quyền DB | `tests/isolation/test_db_privileges.py` | ✅ 9/9: `users`/`tenants` vô hình khi thiếu context, không đọc chéo, không `DELETE`, definer pin `search_path` |
+| Tài khoản bị khoá | `test_auth_hardening.py` (5 test mới) | ✅ token còn hạn vẫn bị chặn: `403 ACCOUNT_DISABLED`, `423 ACCOUNT_LOCKED`, refresh bị chặn |
+| An toàn migration | `tests/integration/test_migration_safety.py` | ✅ 8/8 (không DROP ROLE, không xoá dữ liệu, single head) |
+| Bảo mật phụ thuộc | `bandit -r backend/app -ll` / `pip-audit -r backend/requirements.txt` | ✅ bandit 0 phát hiện; pip-audit 0 CVE (sau khi nâng `cryptography` 50.0.2) |
+| Quét secret | `gitleaks detect` (Docker, 6 commit) | ✅ no leaks found |
+| Migration đảo ngược | test `upgrade head → downgrade base → upgrade head` trên DB riêng | ✅ 18 bảng/22 policy tái tạo đúng |
 | Drift ORM ↔ DB | test so khớp cột + 12 enum với `information_schema`/`pg_enum` | ✅ không lệch |
 | RBAC | test ma trận role viewer/analyst/admin/owner | ✅ 403 đúng chỗ, TOKEN_STALE khi đổi role |
 | Gia cố bảo mật | test token hết hạn/không hợp lệ, cookie flags, audit, rate limit 429, tenant bị ngưng | ✅ 10/10 |
 | CI thật | GitHub Actions PR #1, run [50206976273](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50206976273) | ✅ success — `67 passed in 17.31s`, lint + format + docs xanh |
-| Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 16 policy RLS |
-| Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0002` |
+| Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 22 policy RLS + 5 hàm definer |
+| Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0003`, đăng ký/đăng nhập qua container OK |
 
 ## 7. Việc còn lại trước khi mở P2
 
 - **CI chỉ chạy trên `pull_request` và push vào `main`** (theo `on:` trong workflow). Push lên nhánh tính năng
   không tạo run, và `workflow_dispatch` chỉ khả dụng khi workflow đã có trên nhánh mặc định — đó là lý do
   trước khi mở PR #1 thấy 0 run. Không kết luận "CI đỏ/xanh" từ việc không thấy run.
-- Bật thêm mypy, bandit, pip-audit, gitleaks trong CI (cần thêm dependency; hiện CI chạy ruff + pytest + docs).
-- Rate limit đang in-process (đúng cho 1 instance); khi scale ngang cần Redis — biến `REDIS_URL` đã có sẵn.
+- Bật mypy trong CI (Phase 2). bandit, pip-audit, gitleaks đã bật và xanh.
+- Rate limit: Redis đã hiện thực (`REDIS_URL`); nếu chạy nhiều instance mà **không** đặt `REDIS_URL` thì bộ đếm
+  tách rời từng tiến trình — giới hạn này được log cảnh báo và ghi trong `SECURITY_PLAN.md` §11.
 - Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.
 - Các endpoint còn lại trong 48 (analysis, agents, reports) thuộc P3/P5.
 - Chưa có `.env` thật trên máy; dùng `.env.example` + `MIGRATION_DATABASE_URL` khi chạy local.

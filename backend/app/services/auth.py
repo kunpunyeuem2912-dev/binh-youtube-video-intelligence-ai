@@ -31,6 +31,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.base import MembershipRole
+from app.db.functions import tenant_slug_exists, user_by_email
 from app.db.session import apply_rls
 from app.models.identity import Invitation, Membership, RefreshToken, Tenant, User
 from app.schemas.auth import LoginRequest, RegisterRequest
@@ -62,8 +63,7 @@ async def _unique_slug(db: AsyncSession, name: str) -> str:
     base = slugify(name)
     for _ in range(5):
         candidate = f"{base}-{secrets.token_hex(3)}"
-        exists = await db.scalar(select(Tenant.id).where(Tenant.slug == candidate))
-        if exists is None:
+        if not await tenant_slug_exists(db, candidate):
             return candidate
     return f"{base}-{uuid.uuid4().hex[:8]}"
 
@@ -119,24 +119,26 @@ async def register(
     user_agent: str | None,
 ) -> tuple[User, Tenant, IssuedSession]:
     email = payload.email.lower()
-    if await db.scalar(select(User.id).where(User.email == email)) is not None:
+    if await user_by_email(db, email) is not None:
         raise ConflictError("Email đã được sử dụng.", code="EMAIL_TAKEN")
 
     user = User(
+        id=uuid.uuid4(),
         email=email,
         password_hash=hash_password(payload.password),
         full_name=payload.full_name,
         locale=payload.locale,
     )
+    workspace_name = payload.workspace_name or f"Workspace của {payload.full_name or email.split('@')[0]}"
+    tenant = Tenant(id=uuid.uuid4(), name=workspace_name, slug=await _unique_slug(db, workspace_name))
+
+    # RLS WITH CHECK của users/tenants yêu cầu context trùng id bản ghi mới
+    await apply_rls(db, tenant_id=tenant.id, user_id=user.id)
     db.add(user)
     await db.flush()
-
-    workspace_name = payload.workspace_name or f"Workspace của {payload.full_name or email.split('@')[0]}"
-    tenant = Tenant(name=workspace_name, slug=await _unique_slug(db, workspace_name))
     db.add(tenant)
     await db.flush()
 
-    await apply_rls(db, tenant_id=tenant.id, user_id=user.id)
     db.add(
         Membership(
             tenant_id=tenant.id,
@@ -177,14 +179,19 @@ async def login(
     user_agent: str | None,
 ) -> tuple[User, IssuedSession]:
     email = payload.email.lower()
-    user = await db.scalar(select(User).where(User.email == email))
+    lookup = await user_by_email(db, email)
     now = datetime.now(UTC)
 
-    if user is None:
+    if lookup is None:
         await audit.record(
             db, action="auth.login.failed", ip=ip, user_agent=user_agent, meta={"reason": "unknown_email"}
         )
         await db.commit()
+        raise UnauthorizedError("Email hoặc mật khẩu không đúng.", code="INVALID_CREDENTIALS")
+
+    await apply_rls(db, user_id=lookup.id)
+    user = await db.get(User, lookup.id)
+    if user is None:
         raise UnauthorizedError("Email hoặc mật khẩu không đúng.", code="INVALID_CREDENTIALS")
     if user.status != "active":
         raise ForbiddenError("Tài khoản đã bị khoá.", code="ACCOUNT_DISABLED")
@@ -293,11 +300,10 @@ async def refresh(
     if row.expires_at <= now:
         raise UnauthorizedError("Phiên đăng nhập đã hết hạn.", code="REFRESH_TOKEN_EXPIRED")
 
+    await apply_rls(db, tenant_id=row.tenant_id, user_id=row.user_id)
     user = await db.get(User, row.user_id)
     if user is None or user.status != "active":
         raise ForbiddenError("Tài khoản không còn hoạt động.", code="ACCOUNT_DISABLED")
-
-    await apply_rls(db, tenant_id=row.tenant_id, user_id=row.user_id)
     membership = await db.scalar(
         select(Membership).where(
             Membership.tenant_id == row.tenant_id,
@@ -348,17 +354,19 @@ async def request_password_reset(
     ip: str | None,
 ) -> None:
     """Luôn trả về thành công để tránh dò email tồn tại."""
-    user = await db.scalar(select(User).where(User.email == email.lower()))
-    if user is None or not user.password_hash or user.status != "active":
+    lookup = await user_by_email(db, email.lower())
+    if lookup is None or not lookup.password_hash or lookup.status != "active":
         return
-    token = create_password_reset_token(user_id=user.id, password_hash=user.password_hash, settings=settings)
+    token = create_password_reset_token(
+        user_id=lookup.id, password_hash=lookup.password_hash, settings=settings
+    )
     link = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
     await sender.send(
-        to=user.email,
+        to=lookup.email,
         subject="[Bình YouTube Intelligence] Đặt lại mật khẩu",
         body=f"Mở liên kết sau để đặt lại mật khẩu (hết hạn sau 30 phút):\n{link}",
     )
-    await audit.record(db, action="auth.password.reset_requested", actor_user_id=user.id, ip=ip)
+    await audit.record(db, action="auth.password.reset_requested", actor_user_id=lookup.id, ip=ip)
 
 
 async def reset_password(
@@ -376,6 +384,7 @@ async def reset_password(
     except (KeyError, ValueError) as exc:
         raise UnauthorizedError("Liên kết không hợp lệ.", code="RESET_TOKEN_INVALID") from exc
 
+    await apply_rls(db, user_id=user_id)
     user = await db.get(User, user_id)
     if user is None or not user.password_hash or not reset_token_matches(claims, user.password_hash):
         raise UnauthorizedError(
@@ -385,7 +394,6 @@ async def reset_password(
     user.password_hash = hash_password(new_password)
     user.failed_login_count = 0
     user.locked_until = None
-    await apply_rls(db, user_id=user.id)
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
