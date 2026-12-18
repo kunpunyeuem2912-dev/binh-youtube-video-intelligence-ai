@@ -72,10 +72,8 @@ async def get_principal(
             details={"locked_until": user.locked_until.isoformat()},
         )
 
-    tenant = await db.get(Tenant, tenant_id)
-    if tenant is None or tenant.status != "active":
-        raise ForbiddenError("Workspace đã bị tạm ngưng.", code="TENANT_SUSPENDED")
-
+    # Kiểm tra membership trước: tenant của người khác không hiện với người không phải thành viên,
+    # nên nếu đọc tenant trước sẽ báo nhầm TENANT_SUSPENDED.
     membership = (
         await db.execute(
             select(Membership).where(
@@ -86,6 +84,10 @@ async def get_principal(
     ).scalar_one_or_none()
     if membership is None or membership.status != "active":
         raise ForbiddenError("Bạn không còn là thành viên của workspace này.", code="MEMBERSHIP_INACTIVE")
+
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None or tenant.status != "active":
+        raise ForbiddenError("Workspace đã bị tạm ngưng.", code="TENANT_SUSPENDED")
     if membership.role != claims.get("role"):
         raise UnauthorizedError(
             "Quyền trong token không còn hiệu lực, hãy đăng nhập lại.", code="TOKEN_STALE"

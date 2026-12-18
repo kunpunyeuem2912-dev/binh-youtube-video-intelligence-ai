@@ -238,7 +238,22 @@ Kết quả chạy lại toàn bộ sau vòng 2:
 |---|---|---|
 | Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ tất cả kiểm tra xanh |
 | Lint / format / type | `ruff check backend tests`, `ruff format --check backend tests`, `python -m mypy` | ✅ 0 lỗi |
-| Test | `python -m pytest` | ✅ **199 passed, 2 skipped** |
+| Test | `python -m pytest` | ✅ **232 passed, 2 skipped** (sau vòng xác minh cuối) |
+
+Xác minh bảo mật cuối (2026-12-18) — chi tiết và bảng PASS/FAIL: `SECURITY_VERIFICATION.md`.
+
+| Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|
+| 2 tenant × 2 user | `tests/isolation/test_final_verification.py` (31 test, credential thật của từng role) | ✅ PASS |
+| Đọc/sửa/xoá xuyên tenant (SQL) | `SELECT/UPDATE/DELETE` với context ký của A, mục tiêu tenant B | ✅ 0 dòng; `INSERT` bị `WITH CHECK` chặn |
+| API xuyên tenant | `PATCH/DELETE` member của B bằng token A; token `tid` = B | ✅ 404 / 403 `MEMBERSHIP_INACTIVE` |
+| Worker scope | `app_worker` không context / ký A / ký A khai B / hết hạn | ✅ 0 dòng ở mọi trường hợp; dữ liệu B còn nguyên |
+| Giả mạo chữ ký | 6 biến thể (thiếu, sai khoá, hết hạn, đổi tenant, đổi user, replay) | ✅ 0 dòng, không 500 |
+| Xoay khoá | Đổi `app_rls_secret` rồi thử chữ ký cũ/mới | ✅ cũ 0 dòng, mới 1 dòng |
+| Role & owner | thuộc tính role, `SET ROLE` 16 tổ hợp, `pg_auth_members`, chủ bảng, `BYPASSRLS` | ✅ không role ứng dụng nào có BYPASSRLS; 16/16 `SET ROLE` bị từ chối |
+| Migration | DB trống `0001→0006`; DB có dữ liệu `0005→0006` | ✅ 20 bảng, 19 FORCE RLS, 25 policy; dữ liệu giữ nguyên |
+| Secret | gitleaks `--log-opts=--all`, grep pattern, log container, `ls -a /app` | ✅ 13 commit no leaks; 0 hit; image không có `.env` |
+| Build + CI | `docker compose build`, `/health/ready`, GitHub Actions | ✅ 4/4 job xanh, `migrations: 0006` |
 | Test cách ly mới | `pytest tests/isolation` | ✅ 80 test (thêm 39 test vòng 2) |
 | Migration | `alembic upgrade head` (DB trắng) + `downgrade 0005`/`upgrade head` (DB có dữ liệu) | ✅ `0001 → 0006`, dữ liệu giữ nguyên |
 | Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |

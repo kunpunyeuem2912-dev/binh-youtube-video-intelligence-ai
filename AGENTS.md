@@ -124,7 +124,13 @@ python3 tools/check_docs_consistency.py
     `app_definer`); migration kiểm tra trước và báo lỗi rõ. Credential này chỉ ở service `migrate`.
 35. Lệch khoá ký giữa API và DB gây 0 dòng **âm thầm**: `test_signing_key_matches_database_secret` so khoá tiến trình với
     `app_rls_secret`; khi đổi `RLS_SIGNING_KEY` phải chạy migration cập nhật khoá rồi mới deploy code.
-36. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
+36. **`tenants_self_select` chỉ so `id = app_current_tenant_id()`** (không đòi membership) vì lúc đăng ký phải
+    `INSERT … RETURNING` tenant trước khi membership tồn tại. Siết policy này theo membership sẽ làm đỏ toàn bộ luồng
+    đăng ký (`new row violates row-level security policy for table "tenants"`). Đã thử và revert; xem R-3 ở
+    `SECURITY_PLAN.md` §18.3.
+37. **Sau khi chạy `pytest`, mật khẩu role bị đặt lại** (`TEST_*_DB_PASSWORD`) → `api`/`worker` của stack dev chết với
+    `password authentication failed`. Chạy `sudo bash tools/align_db_role_passwords.sh` rồi `docker compose restart api worker`.
+38. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
     bằng `secrets.token_urlsafe(48)` ghi vào `$GITHUB_ENV` ở bước "Generate RLS signing key"; nếu vô tình commit literal
     thì phải rewrite commit (amend + force-with-lease), vì gitleaks quét cả lịch sử của nhánh.
 

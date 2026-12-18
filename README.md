@@ -16,6 +16,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | 18 bảng, 12 enum, chỉ mục, Row-Level Security đa tenant |
 | [API_SPECIFICATION.md](API_SPECIFICATION.md) | 48 endpoint, xác thực, phân quyền, định dạng lỗi, SSE |
 | [SECURITY_PLAN.md](SECURITY_PLAN.md) | Mô hình mối đe doạ, mã hoá token OAuth, quản lý secret, runbook sự cố |
+| [SECURITY_VERIFICATION.md](SECURITY_VERIFICATION.md) | Báo cáo xác minh bảo mật cuối: bảng PASS/FAIL, bằng chứng đo được, lệnh tái lập |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
 | [TASK_TRACKER.md](TASK_TRACKER.md) | 84 task, trạng thái, câu hỏi mở cần quyết định |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |

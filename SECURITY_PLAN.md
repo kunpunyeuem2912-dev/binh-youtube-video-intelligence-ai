@@ -414,16 +414,33 @@ Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) 
 | 4. Least privilege của worker | `SELECT` `users`/`tenants`, EXECUTE hàm PII, `app_authorized_tenant_ids()` | `permission denied`; danh sách tenant uỷ quyền rỗng |
 | 5. Role migration | Thuộc tính role, `SET ROLE`, `pg_auth_members`, đọc `app_rls_secret` | Không superuser/BYPASSRLS/CREATEROLE; `SET ROLE` bị từ chối; không membership; `app_rls_secret` **permission denied** |
 | 6. Migration | `alembic upgrade head` trên DB trống; `downgrade 0005` rồi `upgrade head` trên DB có dữ liệu | `0001 → 0006`; dữ liệu giữ nguyên; policy/hàm được khôi phục đúng |
-| 7. Toàn bộ test + lint | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `gitleaks` | Local 199 passed, 2 skipped; CI [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) 4/4 job success, `201 passed in 26.18s`; 0 lỗi lint/mypy/bandit |
+| 7. Toàn bộ test + lint | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `gitleaks` | Local 232 passed, 2 skipped; CI [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) 4/4 job success, `201 passed in 26.18s`; 0 lỗi lint/mypy/bandit |
 | 8. Fail-closed khi lệch khoá | Chạy cùng một truy vấn với `RLS_SIGNING_KEY` đúng và sai | Đúng: `verified_user=set`, `tenants=1`, `memberships=1`. Sai: `verified_user=NULL`, `tenants=0`, `memberships=0` — không 500 |
 
 ### 18.3 Rủi ro còn lại của vòng 2
 
-1. **Lộ `RLS_SIGNING_KEY`** → ký được mọi danh tính. Bảo vệ: chỉ ở env runtime, không vào image/Git; xoay khoá bằng
-   migration cập nhật `app_rls_secret` + deploy đồng thời; `gitleaks` trong CI.
-2. **Replay trong TTL** (`RLS_CONTEXT_TTL_SECONDS`, mặc định 900s): context mới mỗi transaction nên cửa sổ ngắn;
-   có thể giảm TTL.
-3. **Chi phí xác minh**: mỗi policy gọi hàm xác minh (HMAC + 1 dòng). Đo dev ~0,05 ms/lần; có thể cache theo
-   transaction nếu Phase 2 tăng tải.
-4. **`0006` cần credential mạnh (F-14)**: chấp nhận, đã cô lập ở service `migrate`.
-5. **`app_migrator` vẫn có thể `NO FORCE RLS`** (chủ bảng): bảo vệ bằng cô lập credential (F-1) + test phát hiện.
+| ID | Rủi ro | Mức | Giảm thiểu |
+|---|---|---|---|
+| R-1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình (cần lộ secret) | Chỉ ở env runtime, không vào image/Git; xoay khoá bằng migration cập nhật `app_rls_secret` + deploy đồng thời; `gitleaks` trong CI |
+| R-2 | Replay context trong TTL (`RLS_CONTEXT_TTL_SECONDS`, mặc định 900s) | Thấp | Context mới mỗi transaction; có thể giảm TTL |
+| R-3 | Có **chữ ký hợp lệ cho tenant X** thì đọc được hàng `tenants` của X (tên/slug) dù không phải thành viên, vì `tenants_self_select` chỉ so `id = app_current_tenant_id()` | Thấp | Chữ ký chỉ do ứng dụng phát hành **sau khi** kiểm tra membership (API trả 403 `MEMBERSHIP_INACTIVE`); mọi bảng dữ liệu vẫn đòi membership. Đã thử siết policy theo membership nhưng làm hỏng đăng ký (`INSERT … RETURNING` cần SELECT policy trước khi membership tồn tại) nên giữ nguyên và ghi nhận |
+| R-4 | Chi phí xác minh: mỗi policy gọi hàm xác minh (HMAC + 1 dòng) | Thấp | Đo dev ~0,05 ms/lần; có thể cache theo transaction nếu Phase 2 tăng tải |
+| R-5 | `0006` cần credential mạnh (F-14) | Thấp | Chấp nhận, đã cô lập ở service `migrate` |
+| R-6 | `app_migrator` vẫn có thể `NO FORCE RLS` (chủ bảng) | Trung bình (cần credential) | Cô lập credential (F-1) + test phát hiện |
+| R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | Thấp (chỉ dev) | `tools/align_db_role_passwords.sh` + `TEST_*_DB_PASSWORD` trùng `.env` |
+
+## 19. Xác minh bảo mật cuối trước khi merge PR #1 (2026-12-18)
+
+Báo cáo đầy đủ, có bảng PASS/FAIL và lệnh tái lập: **`SECURITY_VERIFICATION.md`**.
+
+Tóm tắt: 10/10 hạng mục PASS trên PostgreSQL 16 thật — kịch bản 2 tenant × 2 user (31 test mới trong
+`tests/isolation/test_final_verification.py`), 232 test toàn bộ xanh, migration `0001→0006` trên DB trống và
+`0005→0006` trên DB có dữ liệu, gitleaks quét 13 commit không phát hiện secret, `docker compose build` + stack healthy.
+Không còn lỗi **Critical/High**; rủi ro còn lại là R-1…R-7 ở §18.3.
+
+Hai thay đổi code phát sinh từ vòng xác minh:
+
+1. `backend/app/db/deps.py`: kiểm tra membership **trước** khi đọc tenant, để token mang `tid` tenant lạ trả
+   `403 MEMBERSHIP_INACTIVE` thay vì `TENANT_SUSPENDED` (thông điệp sai lệch, cùng mã 403).
+2. `tests/isolation/test_final_verification.py`: kịch bản xác minh cuối (2 tenant × 2 user, worker scope, ma trận
+   giả mạo chữ ký, xoay khoá, quyền role, quét policy toàn bộ bảng).
