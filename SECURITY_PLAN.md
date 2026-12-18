@@ -230,6 +230,10 @@ Quy tắc:
 | STORAGE_S3_BUCKET | Tên bucket khi `STORAGE_BACKEND=s3` | yes |
 | STORAGE_S3_REGION | Region của bucket S3/R2/MinIO | no |
 | STORAGE_S3_ENDPOINT | Endpoint tuỳ biến cho R2/MinIO | no |
+| STORAGE_S3_ACCESS_KEY | Access key S3 (để trống ở `.env.example`) | yes |
+| STORAGE_S3_SECRET_KEY | Secret key S3 (để trống ở `.env.example`) | yes |
+| STORAGE_S3_SSE | Thuật toán mã hoá khi ghi object (`AES256`; rỗng = tắt) | no |
+| STORAGE_S3_TIMEOUT_SECONDS | Timeout kết nối/đọc S3, có retry 3 lần | no |
 | EMAIL_BACKEND | console (Phase 1) hoặc provider gửi thật ở giai đoạn sau | no |
 | EMAIL_FROM | Địa chỉ gửi mặc định | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
@@ -482,3 +486,74 @@ Yêu cầu: không còn rủi ro **Critical/High**, và các rủi ro Thấp/Tru
 - R-6 **Trung bình, có kiểm soát bù đã chứng minh**: chỉ role `app_migrator` (credential chỉ ở service `migrate`)
   làm được, và mọi hành vi tắt FORCE RLS khiến api/worker **từ chối khởi động**.
 - R-1 **Trung bình**: có công cụ xoay khoá + quy trình; bản chất rủi ro là "lộ secret" nên không thể triệt tiêu bằng code.
+
+## 21. Phase 5 — kho object S3, khoá phụ thuộc và phục hồi sau sự cố (2026-12-18)
+
+Báo cáo Markdown, transcript và bản export **không nằm trong PostgreSQL**, nên backup DB không đủ để phục hồi.
+Phase 5 bổ sung lớp lưu trữ S3 thật, mã hoá khi lưu, khoá phụ thuộc tất định và quy trình backup/restore có kiểm tra
+SHA-256.
+
+### 21.1 Kiểm soát ở tầng storage
+
+| Kiểm soát | Cách làm | Bằng chứng |
+|---|---|---|
+| Khoá object luôn theo tenant | `tenant_key()` sinh `tenants/<tenant_id>/...`; `S3StorageBackend._check_key` **từ chối** mọi key ngoài `tenants/` (kể cả `tenants/../x`) | `test_s3_backend_rejects_keys_outside_tenant_prefix` |
+| Mã hoá khi lưu | `STORAGE_S3_SSE` (mặc định `AES256`) → mọi `put_object` gửi `ServerSideEncryption` | `test_object_is_encrypted_at_rest` (đọc lại metadata từ S3 thật) |
+| Không "mất báo cáo" giả | `exists()` chỉ trả `False` khi S3 trả 404; lỗi quyền/mạng ném `StorageError` → API trả `503 STORAGE_UNAVAILABLE` | `test_missing_object_is_not_reported_as_infrastructure_error` |
+| Retry + timeout | boto3 `Config(retries=3, connect_timeout/read_timeout=STORAGE_S3_TIMEOUT_SECONDS)` | cấu hình trong `app/services/storage.py` |
+| Credential tách khỏi repo | `STORAGE_S3_ACCESS_KEY`/`SECRET` chỉ có trong `.env`; `.env.example` để trống; CI quét gitleaks | job `Secret scan (gitleaks)` xanh |
+
+### 21.2 Runbook backup / phục hồi
+
+```bash
+# 1. Backup. Backend local trong Docker: trỏ vào volume `byvia_storage`
+sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data \
+  python3 tools/backup_storage.py --dest /backup/byvia-$(date +%F)
+#    Backend S3: chạy trực tiếp, đọc STORAGE_* từ .env
+python3 tools/backup_storage.py --dest /backup/byvia-$(date +%F)
+# 2. Kiểm tra backup bất kỳ lúc nào (không ghi gì)
+python3 tools/backup_storage.py --dest /backup/byvia-2026-12-18 --verify
+# 3. Phục hồi (kiểm tra SHA-256 trước, huỷ nếu thiếu/hỏng)
+python3 tools/restore_storage.py --src /backup/byvia-2026-12-18
+```
+
+Backup rỗng là **lỗi cấu hình**, không phải "storage trống": `backup_storage()` ném `StorageError` và CLI trả exit 2
+(`test_backup_refuses_empty_storage`). Chỉ dùng `--allow-empty` khi thật sự chưa có object nào.
+
+`manifest.json` ghi `sha256` + kích thước từng object. `restore_storage()` **từ chối** backup thiếu hoặc hỏng file
+(`test_restore_refuses_corrupted_backup`) để không ghi đè dữ liệu tốt bằng dữ liệu hỏng.
+
+### 21.3 Bằng chứng phục hồi (chạy thật, không mock)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `tests/integration/test_storage_recovery.py::test_backup_restore_recovers_report_from_total_storage_loss` | Worker chạy thật sinh báo cáo → backup → **xoá sạch file trên đĩa** → API trả `503 STORAGE_UNAVAILABLE` → restore → API trả lại đúng Markdown gốc (so sánh bằng nhau) |
+| `tests/integration/test_s3_storage.py` (3 test, chạy với S3 thật) | roundtrip save/read/list/delete, SSE `AES256` trong metadata, object thiếu → `False` không lẫn lỗi hạ tầng |
+| Backup/restore qua S3 thật | 3 object → backup → xoá hết → `restored: 3, ok: true`, nội dung đọc lại đúng |
+| CLI trên volume Docker thật | `backup_storage.py` đọc volume `byvia_storage` → 2 object, `ok: true`; `restore_storage.py` → `restored: 2` |
+| CLI chặn backup rỗng | Chạy sai `STORAGE_LOCAL_DIR` → exit 2 kèm thông điệp chỉ đúng biến cần kiểm tra |
+| CI | service `s3mock` trong job backend → test S3 **chạy thật trong CI**, không bị skip |
+
+### 21.4 Khoá phụ thuộc (dependency lock)
+
+| Hạng mục | Thay đổi |
+|---|---|
+| `backend/requirements.lock`, `backend/requirements-dev.lock` | Pin toàn bộ cây phụ thuộc (kể cả transitive) bằng `uv pip compile`, Python 3.12 |
+| `backend/Dockerfile` | Cài từ `requirements.lock` → image tái lập được, không trôi phiên bản |
+| CI | `pip install -r backend/requirements-dev.lock` + bước `Verify lock files are in sync` (compile lại và `diff`) → sửa `requirements*.txt` mà quên regenerate là CI đỏ |
+
+Regenerate sau khi đổi phụ thuộc:
+
+```bash
+uv pip compile backend/requirements.txt -o backend/requirements.lock --python-version 3.12
+uv pip compile backend/requirements-dev.txt -o backend/requirements-dev.lock --python-version 3.12
+```
+
+### 21.5 Rủi ro còn lại của Phase 5
+
+| ID | Rủi ro | Mức | Trạng thái |
+|---|---|---|---|
+| P5-R1 | Backup đang là "kéo về đĩa local"; chưa đẩy sang nơi khác (S3 khác bucket, máy khác) | Trung bình | ⬜ cần lịch cron + đích ngoài máy khi lên production |
+| P5-R2 | Chưa có versioning/lifecycle trên bucket (xóa nhầm object là mất) | Trung bình | ⬜ bật bucket versioning khi tạo bucket thật |
+| P5-R3 | SSE dùng khoá do backend quản lý (SSE-S3); chưa dùng SSE-KMS/CMK của khách | Thấp | ⬜ cân nhắc khi có khách yêu cầu |
+| P5-R4 | Backup chưa được diễn tập theo lịch (chỉ chạy trong test) | Thấp | ⬜ đưa vào checklist vận hành hằng tháng |

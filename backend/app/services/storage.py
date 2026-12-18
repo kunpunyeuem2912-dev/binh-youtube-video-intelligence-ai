@@ -26,6 +26,7 @@ class StorageBackend(Protocol):
     async def read(self, key: str) -> bytes: ...
     async def delete(self, key: str) -> None: ...
     async def exists(self, key: str) -> bool: ...
+    async def list(self, prefix: str = "tenants/") -> list[str]: ...
 
 
 def tenant_key(tenant_id: uuid.UUID, *parts: str) -> str:
@@ -77,51 +78,132 @@ class LocalStorageBackend:
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
 
+    async def list(self, prefix: str = "tenants/") -> list[str]:
+        if not SAFE_KEY.match(prefix) or ".." in prefix:
+            raise StorageError("storage prefix không hợp lệ")
+
+        def _walk() -> list[str]:
+            base = self.root / prefix
+            if not base.exists():
+                return []
+            return sorted(
+                str(path.relative_to(self.root)).replace(os.sep, "/")
+                for path in base.rglob("*")
+                if path.is_file()
+            )
+
+        return await asyncio.to_thread(_walk)
+
 
 class S3StorageBackend:
-    """Placeholder cho Cloud Storage (S3/R2/MinIO) — bật khi triển khai SaaS thật."""
+    """S3/MinIO/R2: khoá luôn nằm dưới `tenants/`, có mã hoá khi lưu và lỗi rõ ràng.
+
+    `exists()` chỉ trả `False` khi object thật sự không tồn tại; lỗi cấu hình/quyền phải
+    nổi lên `StorageError` để không biến sự cố hạ tầng thành "báo cáo không tồn tại".
+    """
 
     def __init__(self, settings: Settings) -> None:
-        if not settings.STORAGE_S3_BUCKET:
+        if not settings.STORAGE_S3_BUCKET.strip():
             raise StorageError("STORAGE_S3_BUCKET chưa cấu hình")
         self.settings = settings
+        self.bucket = settings.STORAGE_S3_BUCKET.strip()
+        self._client_instance: Any = None
 
     def _client(self) -> Any:
+        if self._client_instance is not None:
+            return self._client_instance
         try:
             import boto3
+            from botocore.config import Config as BotoConfig
         except ImportError as exc:
-            raise StorageError("Cần cài boto3 để dùng STORAGE_BACKEND=s3 (pip install boto3)") from exc
-        return boto3.client(
-            "s3",
-            region_name=self.settings.STORAGE_S3_REGION or None,
-            endpoint_url=self.settings.STORAGE_S3_ENDPOINT or None,
-        )
+            raise StorageError("Cần cài boto3 để dùng STORAGE_BACKEND=s3") from exc
+
+        settings = self.settings
+        timeout = settings.STORAGE_S3_TIMEOUT_SECONDS
+        kwargs: dict[str, Any] = {
+            "region_name": settings.STORAGE_S3_REGION or None,
+            "endpoint_url": settings.STORAGE_S3_ENDPOINT or None,
+            "config": BotoConfig(
+                retries={"max_attempts": 3, "mode": "standard"},
+                connect_timeout=timeout,
+                read_timeout=timeout,
+                signature_version="s3v4",
+            ),
+        }
+        if settings.STORAGE_S3_ACCESS_KEY and settings.STORAGE_S3_SECRET_KEY:
+            kwargs["aws_access_key_id"] = settings.STORAGE_S3_ACCESS_KEY
+            kwargs["aws_secret_access_key"] = settings.STORAGE_S3_SECRET_KEY
+        self._client_instance = boto3.client("s3", **kwargs)
+        return self._client_instance
+
+    @staticmethod
+    def _check_key(key: str) -> str:
+        if not SAFE_KEY.match(key) or ".." in key or not key.startswith("tenants/"):
+            raise StorageError("storage key S3 phải nằm dưới tenants/")
+        return key
 
     async def save(self, key: str, data: bytes, *, content_type: str | None = None) -> str:
+        key = self._check_key(key)
         client = self._client()
-        extra = {"ContentType": content_type} if content_type else {}
-        await asyncio.to_thread(
-            client.put_object, Bucket=self.settings.STORAGE_S3_BUCKET, Key=key, Body=data, **extra
-        )
+        extra: dict[str, Any] = {"ContentType": content_type} if content_type else {}
+        if self.settings.STORAGE_S3_SSE:
+            extra["ServerSideEncryption"] = self.settings.STORAGE_S3_SSE
+        try:
+            await asyncio.to_thread(client.put_object, Bucket=self.bucket, Key=key, Body=data, **extra)
+        except Exception as exc:  # noqa: BLE001 - chuẩn hoá lỗi hạ tầng thành StorageError
+            raise StorageError(f"không ghi được object S3: {exc}") from exc
         return key
 
     async def read(self, key: str) -> bytes:
+        key = self._check_key(key)
         client = self._client()
-        response = await asyncio.to_thread(client.get_object, Bucket=self.settings.STORAGE_S3_BUCKET, Key=key)
+        try:
+            response = await asyncio.to_thread(client.get_object, Bucket=self.bucket, Key=key)
+        except Exception as exc:  # noqa: BLE001
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                raise StorageError("không tìm thấy file") from exc
+            raise StorageError(f"không đọc được object S3: {exc}") from exc
         body: bytes = response["Body"].read()
         return body
 
     async def delete(self, key: str) -> None:
-        client = self._client()
-        await asyncio.to_thread(client.delete_object, Bucket=self.settings.STORAGE_S3_BUCKET, Key=key)
-
-    async def exists(self, key: str) -> bool:
+        key = self._check_key(key)
         client = self._client()
         try:
-            await asyncio.to_thread(client.head_object, Bucket=self.settings.STORAGE_S3_BUCKET, Key=key)
+            await asyncio.to_thread(client.delete_object, Bucket=self.bucket, Key=key)
+        except Exception as exc:  # noqa: BLE001
+            raise StorageError(f"không xoá được object S3: {exc}") from exc
+
+    async def exists(self, key: str) -> bool:
+        key = self._check_key(key)
+        client = self._client()
+        try:
+            await asyncio.to_thread(client.head_object, Bucket=self.bucket, Key=key)
             return True
-        except Exception:  # noqa: BLE001 - boto3 là optional dependency
-            return False
+        except Exception as exc:  # noqa: BLE001
+            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            if status == 404 or code in {"NoSuchKey", "404", "NotFound"}:
+                return False
+            raise StorageError(f"không kiểm tra được object S3: {exc}") from exc
+
+    async def list(self, prefix: str = "tenants/") -> list[str]:
+        if not prefix.startswith("tenants/"):
+            raise StorageError("storage prefix S3 phải nằm dưới tenants/")
+        client = self._client()
+
+        def _collect() -> list[str]:
+            keys: list[str] = []
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+                keys.extend(item["Key"] for item in page.get("Contents", []))
+            return sorted(keys)
+
+        try:
+            return await asyncio.to_thread(_collect)
+        except Exception as exc:  # noqa: BLE001
+            raise StorageError(f"không liệt kê được object S3: {exc}") from exc
 
 
 def get_storage(settings: Settings) -> StorageBackend:

@@ -11,3 +11,4 @@ cryptography>=50,<51
 email-validator>=2.1,<3.0
 redis>=5.0,<7.0
 httpx>=0.27,<1.0
+boto3>=1.34,<2.0

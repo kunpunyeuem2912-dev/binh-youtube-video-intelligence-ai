@@ -388,3 +388,45 @@ Bằng chứng (`tests/integration/test_stale_sweeper.py`, DB thật):
 - `tools/check_docs_consistency.py`: **2.156 kiểm tra, tất cả nhất quán**
 - `tsc --noEmit` + `npm run build`: OK
 - Staging: `/health/ready` → `migrations: 0008` trước `0009`; sau `0009` worker chạy bình thường
+
+## 14. Vòng 6 — Phase 5: kho S3 thật, khoá phụ thuộc, phục hồi sau sự cố (2026-12-18)
+
+### 14.1 Việc đã làm
+
+| Hạng mục | Thay đổi | File |
+|---|---|---|
+| S3 backend thật | `boto3` client có credential riêng, retry 3, timeout cấu hình, `signature_version=s3v4` | `backend/app/services/storage.py` |
+| Ranh giới tenant | `_check_key` từ chối key ngoài `tenants/` (kể cả `../`) | `backend/app/services/storage.py` |
+| Mã hoá khi lưu | `STORAGE_S3_SSE` (mặc định `AES256`) gửi `ServerSideEncryption` mỗi lần `put_object` | `backend/app/services/storage.py` |
+| Lỗi hạ tầng không giả làm "mất báo cáo" | `exists()` chỉ `False` khi 404; lỗi khác → `StorageError` → API `503 STORAGE_UNAVAILABLE` | `backend/app/services/storage.py`, router `GET /analyses/{id}/report` |
+| `list()` cho backup | Thêm vào Protocol + local + S3 (paginator) | `backend/app/services/storage.py` |
+| Backup/restore có kiểm toàn vẹn | `manifest.json` + SHA-256, restore từ chối backup thiếu/hỏng | `backend/app/services/storage_backup.py` |
+| CLI vận hành | `tools/backup_storage.py`, `tools/restore_storage.py` | `tools/` |
+| Khoá phụ thuộc | `requirements.lock`, `requirements-dev.lock` (uv, Python 3.12); Dockerfile + CI cài từ lock | `backend/*.lock`, `backend/Dockerfile`, `.github/workflows/ci.yml` |
+| CI kiểm lock | Bước `Verify lock files are in sync` (compile lại + diff) | `.github/workflows/ci.yml` |
+| S3 thật trong CI | Service `s3mock` + `TEST_S3_*` → 3 test S3 chạy thật, không skip | `.github/workflows/ci.yml` |
+| Dev S3 | Service `s3mock` trong profile `s3` | `docker-compose.yml` |
+
+### 14.2 Bằng chứng thực thi (chạy thật)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `pytest` (PostgreSQL 16 + S3 thật) | **297 test: 295 passed, 2 skipped** (2 test Redis cần Redis) |
+| Phục hồi sau mất sạch storage | worker thật sinh báo cáo → backup → xoá file → API `503 STORAGE_UNAVAILABLE` → restore → API trả lại **đúng** Markdown gốc |
+| S3 roundtrip + SSE | 3 test pass với S3 thật: save/read/list/delete, `head_object` trả `ServerSideEncryption=AES256` |
+| Backup/restore qua S3 | 3 object → backup → xoá hết → `restored: 3, ok: true`, nội dung đọc lại đúng |
+| Stack Docker + S3 | Đổi `STORAGE_BACKEND=s3` (endpoint `s3mock:9090`) → analysis `completed`, báo cáo đọc từ bucket: `tenants/<tenant>/reports/<analysis>.md`, `sse=AES256`; API **không** trả `storage_path` ra ngoài |
+| Lỗi cấu hình được báo thật | Khi image cũ chưa có boto3: job `failed` với `StorageError: Cần cài boto3...`, retry 2 lần và **resume** các bước đã xong (`director.step_resumed`) — không âm thầm bỏ qua |
+| Quay lại local backend | `STORAGE_BACKEND=local` → báo cáo 6.466 ký tự, file nằm ở `var/storage/tenants/...` |
+| CLI trên volume Docker | `tools/backup_storage.py` đọc volume `byvia_storage` → 2 object `ok: true`; `tools/restore_storage.py` → `restored: 2` |
+| Chặn "backup rỗng" | Trỏ sai `STORAGE_LOCAL_DIR` → CLI exit 2 + thông điệp chỉ biến cần kiểm tra (test `test_backup_refuses_empty_storage`) |
+
+### 14.3 Rủi ro còn lại
+
+| ID | Rủi ro | Mức | Hành động |
+|---|---|---|---|
+| P5-R1 | Backup kéo về đĩa local, chưa đẩy sang nơi khác | Trung bình | Thêm cron + đích ngoài máy trước khi mở bán |
+| P5-R2 | Bucket chưa bật versioning/lifecycle | Trung bình | Bật khi tạo bucket thật (IaC) |
+| P5-R3 | SSE-S3 (khoá do backend quản lý), chưa SSE-KMS/CMK | Thấp | Cân nhắc khi khách yêu cầu |
+| P5-R4 | Backup chưa diễn tập định kỳ | Thấp | Đưa vào checklist vận hành tháng |
+| P5-R5 | `/health/ready` chưa kiểm tra bucket tồn tại (lỗi bucket chỉ lộ khi ghi báo cáo) | Thấp | Thêm probe storage vào readiness ở Phase 7 |

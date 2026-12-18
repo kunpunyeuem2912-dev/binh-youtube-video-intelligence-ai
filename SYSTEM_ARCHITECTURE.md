@@ -277,7 +277,7 @@ sequenceDiagram
 | GPU | Không cần | Không dùng model local nặng; FFmpeg chạy CPU |
 | FFmpeg | Miễn phí, CPU | Giới hạn `VIDEO_ENGINE_MAX_SECONDS`, xử lý trong worker |
 | Hosting | Docker Compose local = 0đ. Free tier PaaS có RAM 512MB–1GB, DB free thường ngủ | Kiến trúc 1 service API + 1 worker + 1 Postgres; không phụ thuộc dịch vụ trả phí |
-| Storage | Local disk cho Phase 1–2 | Interface `StorageBackend` để đổi sang S3-compatible sau |
+| Storage | Local disk cho dev; S3-compatible (AWS S3/R2/MinIO) cho production | Interface `StorageBackend` (local + S3 thật, có `list` cho backup); object luôn dưới `tenants/<tenant_id>/`; SSE mặc định `AES256`; backup/restore kiểm SHA-256 (`tools/backup_storage.py`, `tools/restore_storage.py`) |
 
 Chi tiết chi phí tiềm ẩn: xem `README.md` mục "Giới hạn và chi phí".
 

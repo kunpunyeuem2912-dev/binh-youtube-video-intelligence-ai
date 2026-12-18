@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     STORAGE_S3_BUCKET: str = ""
     STORAGE_S3_REGION: str = ""
     STORAGE_S3_ENDPOINT: str = ""
+    STORAGE_S3_ACCESS_KEY: str = ""
+    STORAGE_S3_SECRET_KEY: str = ""
+    STORAGE_S3_SSE: str = "AES256"
+    STORAGE_S3_TIMEOUT_SECONDS: int = 10
 
     STORAGE_BACKEND: str = "local"
     STORAGE_LOCAL_DIR: str = "./var/storage"
@@ -129,6 +133,8 @@ class Settings(BaseSettings):
                 problems.append(
                     "AI_PROVIDER=gemini nhưng GEMINI_API_KEY rỗng: production không được chạy mock ngầm"
                 )
+            if self.STORAGE_BACKEND.lower() == "s3" and not self.STORAGE_S3_BUCKET.strip():
+                problems.append("STORAGE_BACKEND=s3 nhưng STORAGE_S3_BUCKET rỗng")
             if self.MIGRATION_DATABASE_URL:
                 problems.append(
                     "MIGRATION_DATABASE_URL phải rỗng ở API/worker: "

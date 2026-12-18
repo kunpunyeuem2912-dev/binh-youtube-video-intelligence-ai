@@ -130,14 +130,14 @@ Dev server proxy `/api` → `http://127.0.0.1:8000`, nên API phải chạy cùn
 ## Kiểm thử và chất lượng mã
 
 ```bash
-python -m pytest                      # 119 test (cần PostgreSQL 16; không có Redis thì 2 test Redis bị skip → 117)
+python -m pytest                      # 297 test (cần PostgreSQL 16; 2 test Redis skip nếu không có Redis)
 ruff check backend tests              # lint
 ruff format --check backend tests     # format
 python -m mypy                        # type check (40 file, 0 lỗi)
 python3 tools/check_docs_consistency.py
 ```
 
-Test dùng PostgreSQL thật (không mock DB): tạo database `byvia_test`, chạy migration, rồi kiểm tra cách ly tenant
+Test dùng PostgreSQL thật và S3 thật khi có endpoint (không mock DB, không mock kết quả): tạo database `byvia_test`, chạy migration, rồi kiểm tra cách ly tenant
 ở cả tầng API và tầng RLS. Biến `TEST_DB_*` cho phép trỏ tới server khác (CI dùng đúng cơ chế này).
 
 Bộ test bảo mật chạy bằng **đúng role database** của từng thành phần, không dùng superuser để kiểm chứng quyền:
@@ -152,6 +152,43 @@ Bộ test bảo mật chạy bằng **đúng role database** của từng thành
 
 Ba URL kết nối theo role: `DATABASE_URL` (`app_rw`), `AUTH_DATABASE_URL` (`app_auth`), `WORKER_DATABASE_URL` (`app_worker`).
 Chi tiết ma trận quyền: `SECURITY_PLAN.md` §5.1.
+
+### Test với S3 thật
+
+`tests/integration/test_s3_storage.py` cần một S3 API thật. Có sẵn service `s3mock` trong compose:
+
+```bash
+docker compose --profile s3 up -d s3mock
+TEST_S3_ENDPOINT=http://127.0.0.1:9090 TEST_S3_BUCKET=byvia-test \
+TEST_S3_ACCESS_KEY=s3mock TEST_S3_SECRET_KEY=s3mock \
+python -m pytest tests/integration/test_s3_storage.py
+```
+
+Không có `TEST_S3_ENDPOINT` thì 3 test này bị skip (CI luôn chạy vì job backend có service `s3mock`).
+
+### Sao lưu và phục hồi kho object
+
+```bash
+# Backend local trong Docker: volume tên `byvia_storage` (api + worker dùng chung)
+sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data \
+  python3 tools/backup_storage.py --dest ./backups/byvia-$(date +%F)
+
+# Backend S3: chạy như bình thường, đọc STORAGE_* từ .env
+python3 tools/backup_storage.py --dest ./backups/byvia-$(date +%F)
+python3 tools/backup_storage.py --dest ./backups/byvia-2026-12-18 --verify
+python3 tools/restore_storage.py --src ./backups/byvia-2026-12-18     # kiểm SHA-256 rồi phục hồi
+```
+
+Backup 0 object bị coi là **lỗi** (exit 2) vì đó thường là trỏ nhầm `STORAGE_LOCAL_DIR` hoặc thiếu credential S3 —
+dùng `--allow-empty` chỉ khi storage thật sự trống.
+
+Chi tiết kiểm soát và rủi ro còn lại: `SECURITY_PLAN.md` §21.
+
+### Khoá phụ thuộc
+
+`backend/requirements.lock` và `backend/requirements-dev.lock` là nguồn cài đặt (Dockerfile + CI). Sau khi đổi
+`requirements*.txt`, regenerate bằng `uv pip compile ... --python-version 3.12` (lệnh đầy đủ ở `SECURITY_PLAN.md` §21.4);
+CI có bước `Verify lock files are in sync` nên quên regenerate sẽ đỏ.
 
 ## API đã có (Phase 1)
 
