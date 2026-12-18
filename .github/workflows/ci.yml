@@ -72,10 +72,14 @@ jobs:
 
       # Lock file là nguồn cài đặt: nếu requirements*.txt đổi mà quên regenerate thì CI phải đỏ.
       - name: Verify lock files are in sync
-        run: |
-          pip install uv
-          uv pip compile backend/requirements.txt --python-version 3.12 --no-header --quiet -o /tmp/runtime.lock
-          uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --quiet -o /tmp/dev.lock
+        # LOCK_CUTOFF cố định để kết quả resolve là tất định: nếu compile theo "mới nhất" thì
+      # mỗi lần PyPI ra bản vá, CI đỏ dù không ai sửa gì (đã xảy ra với boto3/starlette).
+      env:
+        LOCK_CUTOFF: "2026-12-15"
+      run: |
+          pip install "uv==0.14.0"
+          uv pip compile backend/requirements.txt --python-version 3.12 --no-header --quiet --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/runtime.lock
+          uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --quiet --upgrade --exclude-newer "$LOCK_CUTOFF" -o /tmp/dev.lock
           diff -u backend/requirements.lock /tmp/runtime.lock
           diff -u backend/requirements-dev.lock /tmp/dev.lock
 

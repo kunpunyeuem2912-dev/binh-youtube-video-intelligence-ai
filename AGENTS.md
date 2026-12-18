@@ -200,7 +200,9 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
   Backup volume từ host: `sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data python3 tools/backup_storage.py --dest ...`.
 - Phụ thuộc: `backend/requirements*.lock` là nguồn cài đặt (Dockerfile + CI). Regenerate **phải có `--no-header`**,
   nếu không header chứa chính lệnh compile làm `diff` trong CI luôn lệch:
-  `uv pip compile backend/requirements.txt --python-version 3.12 --no-header -o backend/requirements.lock`.
+  `uv pip compile backend/requirements.txt --python-version 3.12 --no-header --upgrade --exclude-newer 2026-12-15 -o backend/requirements.lock`
+  (và bản `-dev`). `--upgrade --exclude-newer` là bắt buộc: thiếu `--upgrade` thì uv giữ pin cũ trong file,
+  thiếu `--exclude-newer` thì CI đỏ mỗi khi PyPI ra bản vá mới.
 - S3 thật khi test: `docker compose --profile s3 up -d s3mock` rồi đặt `TEST_S3_ENDPOINT=http://127.0.0.1:9090`.
   CI chạy sẵn service này nên test S3 không bị skip.
 - Chạy `pytest` xong thì role DB bị đặt lại mật khẩu test: phải chạy `sudo .venv/bin/python tools/repair_dev_credentials.py`

@@ -561,11 +561,17 @@ Backup rỗng là **lỗi cấu hình**, không phải "storage trống": `backu
 | `backend/Dockerfile` | Cài từ `requirements.lock` → image tái lập được, không trôi phiên bản |
 | CI | `pip install -r backend/requirements-dev.lock` + bước `Verify lock files are in sync` (compile lại và `diff`) → sửa `requirements*.txt` mà quên regenerate là CI đỏ |
 
-Regenerate sau khi đổi phụ thuộc:
+`LOCK_CUTOFF` (mặc định `2026-12-15`) làm bước kiểm tra **tất định**: `--exclude-newer` chặn mọi bản
+phát hành sau mốc đó, nên PyPI ra bản vá mới không làm CI đỏ khi không ai sửa gì (đã xảy ra với
+`boto3`/`starlette` trước khi thêm mốc). Muốn nâng phụ thuộc thì nâng mốc một cách có chủ ý.
+
+Regenerate sau khi đổi phụ thuộc (dùng đúng `uv==0.14.0` và `LOCK_CUTOFF` như CI):
 
 ```bash
-uv pip compile backend/requirements.txt --python-version 3.12 --no-header -o backend/requirements.lock
-uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header -o backend/requirements-dev.lock
+uv pip compile backend/requirements.txt --python-version 3.12 --no-header --upgrade \
+  --exclude-newer 2026-12-15 -o backend/requirements.lock
+uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --upgrade \
+  --exclude-newer 2026-12-15 -o backend/requirements-dev.lock
 ```
 
 ### 21.5 Rủi ro còn lại của Phase 5

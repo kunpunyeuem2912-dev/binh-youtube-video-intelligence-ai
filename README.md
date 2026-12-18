@@ -234,8 +234,9 @@ Bucket thiếu hoặc mất quyền → `503` kèm `storage: "error"` và `stora
 ### Khoá phụ thuộc
 
 `backend/requirements.lock` và `backend/requirements-dev.lock` là nguồn cài đặt (Dockerfile + CI). Sau khi đổi
-`requirements*.txt`, regenerate bằng `uv pip compile ... --python-version 3.12` (lệnh đầy đủ ở `SECURITY_PLAN.md` §21.4);
-CI có bước `Verify lock files are in sync` nên quên regenerate sẽ đỏ.
+`requirements*.txt`, regenerate bằng `uv pip compile ... --python-version 3.12 --upgrade --exclude-newer 2026-12-15`
+(lệnh đầy đủ ở `SECURITY_PLAN.md` §21.4); CI có bước `Verify lock files are in sync` nên quên regenerate sẽ đỏ.
+Mốc `--exclude-newer` giữ bước kiểm tra tất định, không đỏ chỉ vì PyPI ra bản vá mới.
 
 ## API đã có (Phase 1)
 
