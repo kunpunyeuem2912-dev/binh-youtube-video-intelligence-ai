@@ -414,7 +414,8 @@ Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) 
 | 4. Least privilege của worker | `SELECT` `users`/`tenants`, EXECUTE hàm PII, `app_authorized_tenant_ids()` | `permission denied`; danh sách tenant uỷ quyền rỗng |
 | 5. Role migration | Thuộc tính role, `SET ROLE`, `pg_auth_members`, đọc `app_rls_secret` | Không superuser/BYPASSRLS/CREATEROLE; `SET ROLE` bị từ chối; không membership; `app_rls_secret` **permission denied** |
 | 6. Migration | `alembic upgrade head` trên DB trống; `downgrade 0005` rồi `upgrade head` trên DB có dữ liệu | `0001 → 0006`; dữ liệu giữ nguyên; policy/hàm được khôi phục đúng |
-| 7. Toàn bộ test + lint | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `gitleaks` | 198 passed, 2 skipped; 0 lỗi lint/mypy/bandit |
+| 7. Toàn bộ test + lint | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `gitleaks` | Local 199 passed, 2 skipped; CI [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) 4/4 job success, `201 passed in 26.18s`; 0 lỗi lint/mypy/bandit |
+| 8. Fail-closed khi lệch khoá | Chạy cùng một truy vấn với `RLS_SIGNING_KEY` đúng và sai | Đúng: `verified_user=set`, `tenants=1`, `memberships=1`. Sai: `verified_user=NULL`, `tenants=0`, `memberships=0` — không 500 |
 
 ### 18.3 Rủi ro còn lại của vòng 2
 

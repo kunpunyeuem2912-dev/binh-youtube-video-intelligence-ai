@@ -242,3 +242,5 @@ Kết quả chạy lại toàn bộ sau vòng 2:
 | Test cách ly mới | `pytest tests/isolation` | ✅ 80 test (thêm 39 test vòng 2) |
 | Migration | `alembic upgrade head` (DB trắng) + `downgrade 0005`/`upgrade head` (DB có dữ liệu) | ✅ `0001 → 0006`, dữ liệu giữ nguyên |
 | Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |
+| CI | GitHub Actions run [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) trên `812be83` | ✅ 4/4 job success: Backend `201 passed in 26.18s`, Docs consistency, Security, Secret scan |
+| Fail-closed | Truy vấn với khoá ký sai | ✅ `verified_user=NULL`, 0 dòng, không 500 |
