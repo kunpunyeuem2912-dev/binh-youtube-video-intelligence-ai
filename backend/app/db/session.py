@@ -17,8 +17,19 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.identity import user_context, worker_context
 
-RLS_KEYS = {"app.tenant_id", "app.user_id", "app.invitation_token", "app.refresh_token"}
+RLS_KEYS = {
+    "app.tenant_id",
+    "app.user_id",
+    "app.identity_exp",
+    "app.identity_sig",
+    "app.worker_tenant",
+    "app.worker_exp",
+    "app.worker_sig",
+    "app.invitation_token",
+    "app.refresh_token",
+}
 
 
 @event.listens_for(Session, "after_begin")
@@ -74,18 +85,35 @@ def get_session_factory(role: str = ROLE_RW) -> async_sessionmaker[AsyncSession]
     return _factories[role]
 
 
+def _signed_context(
+    *,
+    tenant_id: uuid.UUID | str | None = None,
+    user_id: uuid.UUID | str | None = None,
+    worker_tenant: uuid.UUID | str | None = None,
+    settings: Settings | None = None,
+) -> dict[str, str]:
+    """Context RLS kèm chữ ký; không có chữ ký thì policy trả 0 dòng."""
+    settings = settings or get_settings()
+    context: dict[str, str] = {}
+    if user_id:
+        context.update(user_context(user_id, tenant_id, settings=settings))
+    elif tenant_id:
+        # Tenant không kèm danh tính đã ký thì vô nghĩa với policy — không gửi lên.
+        context["app.tenant_id"] = str(tenant_id).lower()
+    if worker_tenant:
+        context.update(worker_context(worker_tenant, settings=settings))
+    return context
+
+
 def set_rls_context(
     session: AsyncSession,
     *,
     tenant_id: uuid.UUID | str | None = None,
     user_id: uuid.UUID | str | None = None,
+    worker_tenant: uuid.UUID | str | None = None,
     invitation_token: str | None = None,
 ) -> None:
-    context: dict[str, str] = {}
-    if tenant_id:
-        context["app.tenant_id"] = str(tenant_id)
-    if user_id:
-        context["app.user_id"] = str(user_id)
+    context = _signed_context(tenant_id=tenant_id, user_id=user_id, worker_tenant=worker_tenant)
     if invitation_token:
         context["app.invitation_token"] = invitation_token
     session.sync_session.info["rls"] = context
@@ -96,21 +124,20 @@ async def apply_rls(
     *,
     tenant_id: uuid.UUID | str | None = None,
     user_id: uuid.UUID | str | None = None,
+    worker_tenant: uuid.UUID | str | None = None,
     invitation_token: str | None = None,
     refresh_token: str | None = None,
 ) -> None:
     """Đặt biến RLS ngay trong transaction hiện tại (khi id chỉ biết sau khi query)."""
-    pairs = {
-        "app.tenant_id": tenant_id,
-        "app.user_id": user_id,
-        "app.invitation_token": invitation_token,
-        "app.refresh_token": refresh_token,
-    }
-    for key, value in pairs.items():
-        if value:
-            await session.execute(
-                text("SELECT set_config(:key, :value, true)"), {"key": key, "value": str(value)}
-            )
+    context = _signed_context(tenant_id=tenant_id, user_id=user_id, worker_tenant=worker_tenant)
+    if invitation_token:
+        context["app.invitation_token"] = invitation_token
+    if refresh_token:
+        context["app.refresh_token"] = refresh_token
+    for key, value in context.items():
+        await session.execute(
+            text("SELECT set_config(:key, :value, true)"), {"key": key, "value": str(value)}
+        )
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
@@ -138,10 +165,11 @@ async def session_scope(
     *,
     tenant_id: uuid.UUID | str | None = None,
     user_id: uuid.UUID | str | None = None,
+    worker_tenant: uuid.UUID | str | None = None,
     role: str = ROLE_RW,
 ) -> AsyncIterator[AsyncSession]:
     async with get_session_factory(role)() as session:
-        set_rls_context(session, tenant_id=tenant_id, user_id=user_id)
+        set_rls_context(session, tenant_id=tenant_id, user_id=user_id, worker_tenant=worker_tenant)
         try:
             yield session
             await session.commit()

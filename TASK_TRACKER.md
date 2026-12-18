@@ -8,14 +8,14 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 30 | 30 | 0 | 0 | 0 |
+| P1 | 35 | 35 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
 | P5 | 6 | 0 | 0 | 6 | 0 |
 | P6 | 6 | 0 | 0 | 6 | 0 |
 | P7 | 5 | 0 | 0 | 5 | 0 |
-| **Tổng** | **72** | **32** | **0** | **40** | **0** |
+| **Tổng** | **77** | **37** | **0** | **40** | **0** |
 
 ## 2. Danh sách task
 
@@ -60,6 +60,11 @@
 | T1-28 | Audit F-5: `verify_runtime_role()` chặn role `rolsuper`/`rolbypassrls`/`rolcreaterole`, log `db_role` | P1 | done | T1-24 | `tests/integration/test_runtime_role_guard.py` (3 test) |
 | T1-29 | Audit: 28 test SQL injection + giả mạo tenant context qua API thật | P1 | done | T1-18 | `tests/isolation/test_sql_injection.py`: không 5xx, không lộ dữ liệu, token `tid` tenant lạ → 403 `MEMBERSHIP_INACTIVE` |
 | T1-30 | Audit: kiểm chứng migration trên DB trắng, DB đang ở `0004`, và vòng `downgrade`/`upgrade` | P1 | done | T1-25 | DB trắng `0001→0005`; DB có dữ liệu giữ nguyên 2 tenant/2 user/2 channel; `forced` 2 → 18 → 2 → 18 |
+| T1-31 | Audit vòng 2 F-9: danh tính do server ký HMAC, không tin `app.user_id` từ phía gọi | P1 | done | T1-29 | `0006_identity_signing`; `app/core/identity.py`; `app_identity_verified_context()`; `tests/isolation/test_identity_forgery.py` (17 test) |
+| T1-32 | Audit vòng 2 F-10: bỏ nhánh policy `current_user='app_worker'`, worker chỉ trong tenant đã ký | P1 | done | T1-31 | `0006` xoá nhánh bypass; `app.worker_sig` + `session_user='app_worker'`; `tests/isolation/test_worker_scope.py` (12 test) |
+| T1-33 | Audit vòng 2 F-11: hàm definer dùng danh tính đã ký, thu hồi EXECUTE hàm PII khỏi worker | P1 | done | T1-31 | `tenant_member_directory()`, `my_workspaces()`; test danh bạ + `test_worker_cannot_call_pii_functions` |
+| T1-34 | Audit vòng 2 F-12: ghim thuộc tính role và cắt membership chéo giữa các role ứng dụng | P1 | done | T1-31 | `ALTER ROLE ... NOSUPERUSER NOBYPASSRLS NOCREATEROLE`; `REVOKE app_definer`; `tests/isolation/test_migrator_control.py` (10 test) |
+| T1-35 | Audit vòng 2 F-13: khoá ký bắt buộc ở production + test đối chiếu khoá DB với tiến trình | P1 | done | T1-31 | `RLS_SIGNING_KEY`/`RLS_CONTEXT_TTL_SECONDS`; `test_signing_key_matches_database_secret`; `tests/unit/test_config.py` |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -211,4 +216,29 @@ Bảng ở mục 6 ghi nhận các vòng kiểm chứng trước. Sau vòng audi
 | F-4 | Thấp | `migrations/env.py` fallback sang `DATABASE_URL` của app | ✅ đã sửa |
 | F-5 | Thấp | Không kiểm tra role runtime (chạy nhầm `postgres` thì RLS bị bỏ qua) | ✅ đã sửa |
 | F-6 | Thông tin | Hàm policy không schema-qualified (đã chứng minh không khai thác được) | ✅ có test chống tái phát |
-| F-7 | Thông tin (chấp nhận) | `app_worker` đọc được dữ liệu mọi tenant theo thiết kế | ⚠️ rủi ro còn lại, đã ghi nhận |
+| F-7 | Thông tin (chấp nhận) | `app_worker` đọc được dữ liệu mọi tenant theo thiết kế | ✅ đã sửa ở vòng 2 (F-10) |
+
+## 9. Audit bảo mật vòng 2 — identity context & worker (2026-12-18)
+
+Phạm vi: hai rủi ro phải xử lý **trước khi merge** PR #1, cộng kiểm soát role migration.
+Chi tiết bằng chứng: `SECURITY_PLAN.md` §18.
+
+| ID | Mức độ | Tóm tắt | Trạng thái |
+|---|---|---|---|
+| F-9 | **Cao** | Policy tin `app.user_id` → SQL injection mạo danh được user khác | ✅ đã sửa (`0006`, HMAC) |
+| F-10 | **Cao** | `app_worker` đọc/ghi được dữ liệu **mọi** tenant | ✅ đã sửa (`0006`, worker context theo tenant) |
+| F-11 | Trung bình | Hàm definer (`tenant_member_directory`, `my_workspaces`) dùng danh tính chưa xác minh; nhánh worker là code chết | ✅ đã sửa |
+| F-12 | Trung bình | Thuộc tính role/membership chéo chưa ghim, không có test phát hiện | ✅ đã sửa + 10 test |
+| F-13 | Thấp | Không phát hiện lệch khoá ký giữa API và database | ✅ đã sửa (guard + test đối chiếu) |
+| F-14 | Thông tin (chấp nhận) | `0006` cần credential migration mạnh (superuser/`app_definer`) | ⚠️ chấp nhận, đã cô lập ở service `migrate` |
+
+Kết quả chạy lại toàn bộ sau vòng 2:
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ tất cả kiểm tra xanh |
+| Lint / format / type | `ruff check backend tests`, `ruff format --check backend tests`, `python -m mypy` | ✅ 0 lỗi |
+| Test | `python -m pytest` | ✅ **199 passed, 2 skipped** |
+| Test cách ly mới | `pytest tests/isolation` | ✅ 80 test (thêm 39 test vòng 2) |
+| Migration | `alembic upgrade head` (DB trắng) + `downgrade 0005`/`upgrade head` (DB có dữ liệu) | ✅ `0001 → 0006`, dữ liệu giữ nguyên |
+| Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |

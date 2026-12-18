@@ -62,7 +62,8 @@ python3 tools/check_docs_consistency.py
 3. Lỗi đăng nhập sai phải `await db.commit()` trước khi raise, nếu không bộ đếm sai mật khẩu/lockout bị rollback.
 4. Refresh token được tra cứu bằng GUC `app.refresh_token`; trước khi UPDATE thu hồi family phải `apply_rls(... tenant_id, user_id)`
    vì `WITH CHECK` chỉ cho tenant hoặc user.
-5. Worker claim job theo từng tenant (không dùng role `BYPASSRLS` có thể đăng nhập).
+5. Worker claim job theo từng tenant (không dùng role `BYPASSRLS` có thể đăng nhập) và phải ký `app.worker_sig`
+   cho đúng tenant đó (từ `0006`).
 6. `email-validator` từ chối TLD đặc biệt (`.test`, `.local`) → test dùng `@example.com`.
 7. `set_rls_context()` phải gọi TRƯỚC truy vấn đầu tiên của session; gọi sau `db.get(...)` thì context không có tác dụng
    (đã từng gây lỗi MEMBERSHIP_INACTIVE, nay có test RBAC bắt được).
@@ -84,7 +85,9 @@ python3 tools/check_docs_consistency.py
     thành `FOR ALL`.
 18. `password_hash` bị cô lập ở tầng cột: `app_rw` không `SELECT` được; chỉ `app_auth` EXECUTE
     `auth_credentials_by_email`/`auth_password_hash_by_id`. Endpoint xác thực phải dùng `get_auth_db`.
-19. `app_worker` là role riêng: chỉ chạm bảng tenant + `worker_tenant_ids_with_jobs()`, không đọc `users`/`tenants`.
+19. `app_worker` là role riêng: chỉ chạm bảng tenant **trong tenant đã ký** + `worker_tenant_ids_with_jobs()`, không đọc
+    `users`/`tenants`, không EXECUTE `tenant_member_directory()`/`my_workspaces()`. Nhánh policy
+    `current_user = 'app_worker'` (đọc mọi tenant) đã bị xoá ở `0006` — đừng thêm lại.
     Test `tests/isolation/test_role_privileges.py` chạy bằng đúng credential của từng role (không dùng superuser).
 20. Worker trong Docker không được dùng healthcheck của image (kiểm tra cổng 8000) — compose override bằng kiểm tra
     `/proc/1/cmdline`.
@@ -105,9 +108,25 @@ python3 tools/check_docs_consistency.py
 28. Role `app_*` là **cấp cluster**: chạy `pytest` sẽ đặt lại mật khẩu role theo `APP_*_DB_PASSWORD` của conftest
     (mặc định `*_dev_password`), làm container `api`/`worker` đang chạy mất kết nối nếu `.env` dùng mật khẩu khác.
     Cách tránh: export `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD`
-    trùng `.env`, hoặc `ALTER ROLE` lại sau khi test.
+    trùng `.env`, hoặc chạy `tools/align_db_role_passwords.sh` (đọc `.env`, `ALTER ROLE` lại, restart api/worker).
 29. Hàm policy gọi không schema-qualified vẫn an toàn (PostgreSQL lưu policy theo OID), nhưng role ứng dụng **không** được có
     `CREATE` trên `public`/database — đó là hàng rào thật chống shadowing (`0005` + test).
+30. **Danh tính RLS phải có chữ ký** (`0006`): `set_rls_context()`/`apply_rls()` tự ký `app.identity_sig` bằng
+    `RLS_SIGNING_KEY`. Không bao giờ `SET app.user_id` bằng tay trong code ứng dụng — GUC trần bị policy bỏ qua (0 dòng).
+    Test muốn mô phỏng request hợp lệ phải dùng `tests/isolation/rls_context.py::set_user_context`.
+31. Trong hàm `SECURITY DEFINER`, `current_user` là **chủ hàm**, không phải caller. Cần biết role gọi thì dùng
+    `session_user` (hàm xác minh worker dựa vào đây). Nhánh `current_user = 'app_worker'` bên trong hàm definer là code chết.
+32. `hmac()` của pgcrypto trong schema `public` chỉ có bản `(bytea, bytea, text)` — phải `convert_to(msg, 'UTF8')`, nếu không
+    PostgreSQL báo `function public.hmac(text, bytea, unknown) does not exist`.
+33. `app_rls_secret` thuộc `app_definer`, bật `FORCE RLS` + **0 policy** và không grant cho role ứng dụng. `app_migrator`
+    cũng không đọc được (permission denied) — đừng thêm grant để "tiện debug".
+34. `0006` phải `CREATE OR REPLACE` hàm thuộc `app_definer` nên credential migration cần superuser (hoặc thành viên
+    `app_definer`); migration kiểm tra trước và báo lỗi rõ. Credential này chỉ ở service `migrate`.
+35. Lệch khoá ký giữa API và DB gây 0 dòng **âm thầm**: `test_signing_key_matches_database_secret` so khoá tiến trình với
+    `app_rls_secret`; khi đổi `RLS_SIGNING_KEY` phải chạy migration cập nhật khoá rồi mới deploy code.
+36. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
+    bằng `secrets.token_urlsafe(48)` ghi vào `$GITHUB_ENV` ở bước "Generate RLS signing key"; nếu vô tình commit literal
+    thì phải rewrite commit (amend + force-with-lease), vì gitleaks quét cả lịch sử của nhánh.
 
 ## 6. Môi trường phát triển hiện tại
 

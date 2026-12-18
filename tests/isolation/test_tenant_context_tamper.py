@@ -15,6 +15,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.isolation.rls_context import forge_user_context, set_user_context
+
 pytestmark = pytest.mark.asyncio
 
 TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -69,9 +71,13 @@ def _engine():
 
 
 async def _forge(conn, *, tenant: uuid.UUID, user: uuid.UUID) -> None:
-    """Đặt GUC như một câu SQL injection có thể làm."""
-    await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant)})
-    await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(user)})
+    """Đặt GUC như một câu SQL injection có thể làm — không có chữ ký danh tính."""
+    await forge_user_context(conn, user_id=user, tenant_id=tenant)
+
+
+async def _sign(conn, *, tenant: uuid.UUID, user: uuid.UUID) -> None:
+    """Context hợp lệ do ứng dụng ký (mô phỏng request bình thường)."""
+    await set_user_context(conn, user_id=user, tenant_id=tenant)
 
 
 async def test_forged_tenant_context_reads_nothing():
@@ -119,11 +125,12 @@ async def test_forged_tenant_context_cannot_update_or_delete():
 
 
 async def test_cannot_move_row_into_another_tenant():
+    """Context hợp lệ của A nhưng ghi `tenant_id = B` → vi phạm WITH CHECK."""
     await _seed()
     engine = _engine()
     with pytest.raises(ProgrammingError):
         async with engine.begin() as conn:
-            await _forge(conn, tenant=TENANT_A, user=USER_A)
+            await _sign(conn, tenant=TENANT_A, user=USER_A)
             await conn.execute(
                 text("UPDATE channels SET tenant_id = :b WHERE tenant_id = :a"),
                 {"a": TENANT_A, "b": TENANT_B},
@@ -159,10 +166,24 @@ async def test_cannot_promote_self_inside_foreign_tenant():
 
 
 async def test_forged_context_does_not_leak_member_directory():
+    """Không có chữ ký → mọi hàm definer trả rỗng, kể cả danh bạ và danh sách workspace."""
     await _seed()
     engine = _engine()
     async with engine.begin() as conn:
         await _forge(conn, tenant=TENANT_B, user=USER_A)
+        directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
+        workspaces = (await conn.execute(text("SELECT name FROM my_workspaces()"))).scalars().all()
+    await engine.dispose()
+    assert directory == []
+    assert workspaces == []
+
+
+async def test_signed_context_cannot_reach_foreign_tenant_directory():
+    """Chữ ký hợp lệ của A nhưng trỏ tenant B (A không là thành viên) → danh bạ rỗng."""
+    await _seed()
+    engine = _engine()
+    async with engine.begin() as conn:
+        await _sign(conn, tenant=TENANT_B, user=USER_A)
         directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
         workspaces = (await conn.execute(text("SELECT name FROM my_workspaces()"))).scalars().all()
     await engine.dispose()
@@ -183,7 +204,7 @@ async def test_member_of_both_tenants_sees_only_current_tenant():
 
     engine = _engine()
     async with engine.begin() as conn:
-        await _forge(conn, tenant=TENANT_B, user=USER_A)
+        await _sign(conn, tenant=TENANT_B, user=USER_A)
         channels = (await conn.execute(text("SELECT title FROM channels"))).scalars().all()
     await engine.dispose()
     assert channels == ["Kênh B"]

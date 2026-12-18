@@ -9,6 +9,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.isolation.rls_context import forge_user_context, set_user_context
+
 pytestmark = pytest.mark.asyncio
 
 TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -62,11 +64,11 @@ async def test_without_tenant_context_no_rows_visible():
 
 
 async def test_tenant_context_alone_is_not_enough():
-    """Đặt app.tenant_id (như SQL injection) mà không phải thành viên → không thấy gì."""
+    """Đặt app.tenant_id (như SQL injection) mà không có chữ ký danh tính → không thấy gì."""
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
+        await forge_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
         rows = (await conn.execute(text("SELECT title FROM channels"))).scalars().all()
     await engine.dispose()
     assert rows == []
@@ -76,8 +78,7 @@ async def test_with_member_context_only_own_rows():
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
         rows = (await conn.execute(text("SELECT title FROM channels"))).scalars().all()
     await engine.dispose()
     assert rows == ["Kênh A"]
@@ -88,7 +89,7 @@ async def test_cross_tenant_write_is_blocked():
     engine = await _app_engine()
     with pytest.raises(Exception) as excinfo:
         async with engine.begin() as conn:
-            await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
+            await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
             await conn.execute(
                 text("INSERT INTO channels (tenant_id, youtube_channel_id, title) VALUES (:t, 'UC_X', 'x')"),
                 {"t": str(TENANT_B)},

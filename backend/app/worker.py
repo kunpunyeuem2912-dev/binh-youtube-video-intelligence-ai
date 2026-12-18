@@ -30,7 +30,7 @@ def register_handler(kind: str, handler: Handler) -> None:
 
 
 async def tenants_with_due_jobs() -> list:
-    """Chỉ những tenant có job đến hạn — worker không đọc được toàn bộ bảng tenants."""
+    """Chỉ tenant_id của job đến hạn — worker không đọc được dữ liệu tenant nào."""
     async with session_scope(role=ROLE_WORKER) as db:
         rows = await db.execute(text("SELECT tenant_id FROM worker_tenant_ids_with_jobs()"))
         return list(rows.scalars().all())
@@ -39,7 +39,7 @@ async def tenants_with_due_jobs() -> list:
 async def process_tenant(tenant_id: uuid.UUID, worker_id: str, max_jobs: int = 100) -> int:
     processed = 0
     while processed < max_jobs:
-        async with session_scope(tenant_id=tenant_id, role=ROLE_WORKER) as db:
+        async with session_scope(worker_tenant=tenant_id, role=ROLE_WORKER) as db:
             job = await jobs_service.claim_next_for_tenant(db, tenant_id=tenant_id, worker_id=worker_id)
             if job is None:
                 return processed

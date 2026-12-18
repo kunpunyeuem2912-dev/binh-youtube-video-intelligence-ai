@@ -10,6 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PLACEHOLDER_SECRETS = {"", "change-me", "changeme", "secret", "dev"}
 
 
+DEV_RLS_SIGNING_KEY = "dev-rls-signing-key-change-me-32-bytes"
+MIN_RLS_KEY_LENGTH = 32
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -33,6 +37,9 @@ class Settings(BaseSettings):
     DB_POOL_SIZE: int = 10
     DB_ECHO: bool = False
     APP_DB_PASSWORD: str = ""
+
+    RLS_SIGNING_KEY: str = ""
+    RLS_CONTEXT_TTL_SECONDS: int = 900
 
     OAUTH_TOKEN_ENC_KEY: str = ""
     OAUTH_TOKEN_ENC_KEY_ID: str = "v1"
@@ -103,6 +110,13 @@ class Settings(BaseSettings):
                     "MIGRATION_DATABASE_URL phải rỗng ở API/worker: "
                     "credential migration chỉ dành cho service migrate"
                 )
+            if len(self.RLS_SIGNING_KEY) < MIN_RLS_KEY_LENGTH or self.RLS_SIGNING_KEY == DEV_RLS_SIGNING_KEY:
+                problems.append(
+                    f"RLS_SIGNING_KEY phải >= {MIN_RLS_KEY_LENGTH} ký tự và khác giá trị dev mặc định: "
+                    "đây là khoá ký identity context của RLS"
+                )
+        if self.RLS_CONTEXT_TTL_SECONDS < 30:
+            problems.append("RLS_CONTEXT_TTL_SECONDS phải >= 30 giây")
         if problems:
             raise RuntimeError("Cấu hình không hợp lệ: " + "; ".join(problems))
 

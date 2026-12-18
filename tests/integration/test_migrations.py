@@ -191,7 +191,8 @@ async def test_orm_metadata_matches_database():
     for name, table in Base.metadata.tables.items():
         assert set(table.columns.keys()) == db_columns[name], f"bảng {name} lệch cột"
 
-    assert set(extra) - set(Base.metadata.tables) == {"alembic_version"}
+    # `app_rls_secret` là bảng hạ tầng RLS (không có ORM model, không role ứng dụng nào đọc được).
+    assert set(extra) - set(Base.metadata.tables) == {"alembic_version", "app_rls_secret"}
 
 
 async def test_enum_values_match_database():

@@ -59,6 +59,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r backend/requirements-dev.txt
 
+      # Sinh khoá ký mỗi lần chạy: không hardcode secret trong workflow (gitleaks sẽ chặn),
+      # nhưng vẫn kiểm chứng đường ký HMAC thật thay vì khoá dev mặc định.
+      - name: Generate RLS signing key
+        run: python -c "import secrets,os;open(os.environ['GITHUB_ENV'],'a').write(f'RLS_SIGNING_KEY={secrets.token_urlsafe(48)}\n')"
+
       - name: Lint (ruff)
         run: ruff check backend tests
 

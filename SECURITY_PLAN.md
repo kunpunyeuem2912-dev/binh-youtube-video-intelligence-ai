@@ -62,7 +62,10 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
    mà còn đòi tenant đó nằm trong tập tenant mà `app.user_id` **thực sự là thành viên đang hoạt động**:
    `tenant_id = app_current_tenant_id() AND tenant_id IN (SELECT app_authorized_tenant_ids())`.
    Vì vậy đặt `app.tenant_id` sang tenant khác → **0 dòng**; ghi vào tenant khác → vi phạm `WITH CHECK`.
-   Worker là role dịch vụ riêng (`app_worker`) nên policy có nhánh `current_user = 'app_worker'` (xem mục 5.2).
+   Từ migration `0006`, `app.user_id`/`app.tenant_id` **một mình không còn giá trị**: mỗi context phải kèm
+   `app.identity_sig` = HMAC-SHA256(khoá, `user:<user_id>:<tenant_id>:<exp>`), do tiến trình ứng dụng ký. Policy đọc
+   danh tính qua `app_identity_verified_context()`; thiếu/sai/hết hạn chữ ký → `NULL` → 0 dòng. Worker có context
+   riêng (`app.worker_tenant` + `app.worker_sig`) và **chỉ** thấy tenant của job đang xử lý (xem mục 5.2).
 4. **Lớp database cho bảng toàn cục** (`users`, `tenants` — không có `tenant_id`): migration `0003` bật RLS theo hàng.
    Mỗi phiên chỉ thấy chính user của mình (`app.user_id`) và tenant hiện tại (`app.tenant_id`); `app_rw` **không có** quyền
    `DELETE` trên hai bảng này. Nhu cầu tra cứu toàn cục đi qua các hàm `SECURITY DEFINER` (đã pin `search_path`).
@@ -78,9 +81,9 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
 |---|---|---|---|---|
 | `app_rw` | có | API thường (`get_db`, `TenantDb`) | CRUD 15 bảng tenant (qua RLS), `SELECT` cột an toàn của `users`, `SELECT`/`UPDATE` giới hạn cột `tenants`, `SELECT alembic_version` | đọc `password_hash`, `DELETE users/tenants`, EXECUTE hàm hash, `users` INSERT/UPDATE |
 | `app_auth` | có | chỉ 6 endpoint xác thực (`get_auth_db`) | như `app_rw` + `INSERT/UPDATE users` (gồm `password_hash`) + `INSERT tenants` + EXECUTE 2 hàm hash | đọc `password_hash` bằng `SELECT`, `DELETE`, DDL |
-| `app_worker` | có | `python -m app.worker` | CRUD bảng tenant (nhánh `current_user='app_worker'`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc/ghi `users`, `tenants`, EXECUTE hàm hash |
-| `app_migrator` | có | Alembic (service `migrate`) | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`; từ `0005` mọi bảng tenant `FORCE ROW LEVEL SECURITY` nên chủ bảng **cũng** bị RLS chặn (trước `0005` chủ bảng đọc được dữ liệu mọi tenant — xem §17 F-2) |
-| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
+| `app_worker` | có | `python -m app.worker` | CRUD bảng tenant **trong đúng tenant đã ký** (`app.worker_sig`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc dữ liệu tenant khác (nhánh `current_user='app_worker'` đã bị xoá ở `0006`), đọc/ghi `users`, `tenants`, EXECUTE hàm hash, `tenant_member_directory()`, `my_workspaces()` |
+| `app_migrator` | có | Alembic (service `migrate`) | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`, không `CREATEROLE`; từ `0005` mọi bảng tenant `FORCE ROW LEVEL SECURITY` nên chủ bảng **cũng** bị RLS chặn (trước `0005` chủ bảng đọc được dữ liệu mọi tenant — xem §17 F-2); không đọc được `app_rls_secret` (chủ bảng là `app_definer`); không `SET ROLE` được sang role khác |
+| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` + bảng khoá `app_rls_secret` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
 | `app_auditor` | không | kiểm toán nội bộ | `BYPASSRLS` chỉ đọc | không đăng nhập |
 
 Vì `app_definer` không đăng nhập được, quyền `BYPASSRLS` chỉ dùng được **qua đúng những hàm đã liệt kê**, không mở đường đọc toàn bộ dữ liệu.
@@ -99,21 +102,39 @@ Giả định xấu nhất: kẻ tấn công chèn được `SET app.tenant_id` 
 | Tự nâng role của mình trong tenant B | **0 dòng** | `USING` của `memberships_update` đòi quyền admin thật |
 | Đọc danh bạ thành viên tenant B qua `tenant_member_directory()` | **rỗng** | hàm definer tự kiểm tra `app_authorized_tenant_ids()` |
 | Đọc `users.password_hash` | **permission denied** | không có quyền cột; hàm hash chỉ `app_auth` EXECUTE |
-| Đọc `users`/`tenants` toàn hệ thống | **0 dòng** | policy tự thân theo `app.user_id`/`app.tenant_id` |
-| Mạo danh user khác bằng `SET app.user_id` | **đọc/ghi được dữ liệu của user đó** | **RỦI RO CÒN LẠI** — xem mục 5.3 |
+| Đọc `users`/`tenants` toàn hệ thống | **0 dòng** | policy tự thân theo danh tính đã ký |
+| Mạo danh user khác bằng `SET app.user_id` | **0 dòng** | chữ ký HMAC phủ `user_id` + `tenant_id` + `exp`; không có khoá ký thì không tạo được `app.identity_sig` (`0006`) |
+| Chép chữ ký hợp lệ của A rồi đổi `app.user_id` sang B | **0 dòng** | thông điệp đã ký chứa user_id → chữ ký không khớp |
+| Dùng chữ ký đã hết hạn | **0 dòng** | `app.identity_exp` phải lớn hơn `now()` |
+| Worker `SET app.worker_tenant` sang tenant khác | **0 dòng / lỗi RLS** | `app.worker_sig` phủ tenant; nhánh `current_user='app_worker'` đã bị xoá |
+| `app_rw` dùng context worker | **0 dòng** | hàm xác minh worker đòi `session_user = 'app_worker'` |
+| Đọc khoá ký `app_rls_secret` | **permission denied** | bảng thuộc `app_definer`, `FORCE RLS` + không policy, không grant cho role ứng dụng |
 
-### 5.3 Rủi ro còn lại: danh tính trong GUC
+### 5.3 Danh tính do server ký (migration `0006`)
 
-RLS lấy `app.user_id` làm gốc tin cậy. Ứng dụng đặt giá trị này từ JWT đã verify, nhưng một lỗ hổng SQL injection
-đủ mạnh để `SET` biến phiên vẫn có thể mạo danh **một** user cụ thể (không đọc được hash, không sang được tenant mà
-user đó không thuộc về, không nâng được quyền admin ở tenant khác).
+RLS không còn tin GUC trần. Chuỗi tin cậy:
 
-Giảm thiểu đang áp dụng: chỉ dùng truy vấn tham số hoá (không nối chuỗi SQL), bandit + review trong CI, tách role để
-`app_rw` không có quyền nguy hiểm, audit log ghi mọi hành động quản trị.
+1. Ứng dụng verify JWT, đọc `sub` (user) và `tid` (tenant) từ token — **không** lấy từ body/query.
+2. `set_rls_context()`/`apply_rls()` tính `app.identity_sig = HMAC-SHA256(RLS_SIGNING_KEY, "user:<user>:<tenant>:<exp>")`
+   rồi mới `SET LOCAL` các GUC trong transaction.
+3. Policy gọi `app_identity_verified_context()` (`SECURITY DEFINER`, chủ `app_definer`, `search_path` pin) để lấy
+   `(user_id, tenant_id)` đã xác minh. Hàm này kiểm tra: đủ 4 GUC, `exp` còn hạn, UUID hợp lệ, `session_user` không phải
+   `app_worker`, và chữ ký khớp khoá trong `app_rls_secret`.
+4. Worker ký context riêng `"worker:<tenant>:<exp>"`; hàm xác minh worker từ chối nếu `session_user <> 'app_worker'`.
 
-Hướng xử lý triệt để (đề xuất cho production nhiều tenant lớn): cấp **role database theo từng tenant** và `SET ROLE`
-đầu mỗi transaction, hoặc dùng connection do pool ủy quyền theo user (pgbouncer + auth_query). Khi đó danh tính do
-database xác nhận, không còn phụ thuộc GUC.
+Vì khoá chỉ nằm trong bộ nhớ tiến trình (và trong bảng chỉ `app_definer` đọc được), kẻ chèn được SQL **không** ký được
+danh tính khác — đó là khác biệt so với trước `0006`.
+
+Rủi ro còn lại của cơ chế này:
+
+1. **Lộ `RLS_SIGNING_KEY`** (env của API/worker) → ký được mọi danh tính. Giảm thiểu: secret chỉ ở runtime, không vào
+   image/Git, xoay khoá bằng migration mới (`UPDATE app_rls_secret` + deploy cùng lúc), giới hạn quyền đọc `.env`.
+2. **Replay trong thời hạn `RLS_CONTEXT_TTL_SECONDS`** (mặc định 900s): kẻ đọc được cả 4 GUC của một transaction có thể
+   dùng lại đến khi hết hạn. Context được tạo mới mỗi transaction nên cửa sổ này ngắn; giảm TTL nếu cần.
+3. **Mất đồng bộ khoá**: nếu `RLS_SIGNING_KEY` của API khác khoá đã seed trong DB, mọi request trả 0 dòng. Đây là
+   fail-closed (an toàn) nhưng cần giám sát: test `test_signing_key_matches_database_secret` và log 0-row bất thường.
+4. **Chi phí**: mỗi policy gọi hàm xác minh (HMAC + đọc 1 dòng). Đo trên máy dev: ~0,05 ms/lần gọi; chấp nhận cho Phase 1,
+   có thể cache theo transaction sau này.
 
 Test bắt buộc trong CI:
 
@@ -123,8 +144,15 @@ Test bắt buộc trong CI:
 - `test_id_enumeration`: 50 ID ngẫu nhiên → 100% `404`, không `403`.
 - `test_db_privileges.py`: `app_rw` không có context → 0 dòng ở `users`/`tenants`; chỉ thấy chính mình; không đọc được
   tenant khác; không `DELETE`/`TRUNCATE`; không insert tenant lạ; các hàm definer pin `search_path`.
-- `test_tenant_context_tamper.py` (9 test): giả mạo `app.tenant_id`/`app.user_id` như SQL injection → không đọc, không
+- `test_tenant_context_tamper.py` (10 test): giả mạo `app.tenant_id`/`app.user_id` như SQL injection → không đọc, không
   ghi, không chuyển dòng, không tự thêm membership, không nâng role, không lộ danh bạ (bảng ở mục 5.2).
+- `test_identity_forgery.py` (17 test): context không ký, chữ ký sai, chữ ký bằng khoá khác, chép chữ ký của người khác,
+  chữ ký hết hạn, đổi tenant sau khi ký, chữ ký hợp lệ nhưng ngoài membership, worker dùng context người dùng, API dùng
+  context worker, và cả 3 role runtime + `app_migrator` đều bị chặn khi không ký.
+- `test_worker_scope.py` (12 test): worker không context → 0 dòng; chỉ thấy tenant đã ký; không insert/update/delete tenant
+  khác; không đọc `users`/`tenants`; không EXECUTE hàm PII; `worker_tenant_ids_with_jobs()` chỉ trả tenant_id.
+- `test_migrator_control.py` (10 test): `app_migrator` không superuser/BYPASSRLS/CREATEROLE; không `SET ROLE`; không đọc
+  `app_rls_secret`; `app_rls_secret` bật `FORCE RLS` + 0 policy; không đọc dữ liệu tenant khi không có context.
 - `test_role_privileges.py` (11 test): `app_rw` không `SELECT password_hash`, không EXECUTE hàm hash, không `DELETE`
   `users/tenants`; `app_auth` chỉ đọc hash theo đúng email; `app_worker` không chạm `users/tenants`; không role ứng dụng
   nào là superuser/BYPASSRLS; `app_definer` là `NOLOGIN` + `BYPASSRLS`; `app_migrator` chạy được DDL nhưng vẫn bị RLS.
@@ -183,6 +211,8 @@ Quy tắc:
 | AI_MAX_RETRIES | Số lần retry tối đa | no |
 | AI_RPM_LIMIT | Giới hạn request/phút tới provider | no |
 | AI_MONTHLY_TOKEN_BUDGET | Ngân sách token mỗi tenant mỗi tháng | no |
+| RLS_SIGNING_KEY | Khoá HMAC-SHA256 ký identity context RLS (≥ 32 byte); phải khớp `app_rls_secret` | yes |
+| RLS_CONTEXT_TTL_SECONDS | Thời sống của identity context đã ký (mặc định 900) | no |
 | OAUTH_TOKEN_ENC_KEY | Khoá AES-256-GCM (base64, 32 byte) | yes |
 | OAUTH_TOKEN_ENC_KEY_ID | ID phiên bản khoá để xoay vòng | no |
 | FEATURE_MOCK_MODE | Cho phép chạy chế độ mock | no |
@@ -353,7 +383,46 @@ chạy lại toàn bộ test/lint/Docker/CI, và ghi nhận lỗi kèm mức đ�
 
 ### 17.3 Rủi ro còn lại (chưa xử lý trong PR #1)
 
-1. **F-7**: credential `app_worker` (nếu lộ) đọc được dữ liệu mọi tenant. Cần cân nhắc khi cấp phát; có thể thu hẹp sau bằng policy theo `tenant_id` trong payload job.
-2. **Rò `app.user_id`** (mục 5.3): kẻ chèn được SQL vẫn mạo danh được user khác trong cùng tenant. Cần chuyển sang GUC chỉ-đọc-từ-server (ví dụ `SET LOCAL` trong transaction do app tạo, hoặc session variable ký HMAC).
+1. ~~**F-7**: credential `app_worker` đọc được dữ liệu mọi tenant~~ → **đã xử lý ở vòng 2** (F-10, migration `0006`).
+2. ~~**Rò `app.user_id`**: kẻ chèn được SQL mạo danh user khác~~ → **đã xử lý ở vòng 2** (F-9, identity ký HMAC).
 3. **Migration tương lai**: bảng đã `FORCE RLS`, nên backfill bằng `app_migrator` sẽ bị policy lọc → phải `NO FORCE` tạm thời trong migration (đã ghi ở đầu `0005`).
 4. **`app_migrator` vẫn là owner**: nó có thể `NO FORCE ROW LEVEL SECURITY`. Đây là quyền cần thiết cho DDL; bảo vệ bằng việc không đưa credential này vào runtime (F-1).
+
+## 18. Audit bảo mật vòng 2 — identity context & worker (2026-12-18)
+
+Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) `app.user_id` do phía gọi cung cấp,
+(b) `app_worker` đọc được dữ liệu mọi tenant — cộng thêm kiểm soát role `app_migrator`.
+
+### 18.1 Phát hiện và khắc phục
+
+| ID | Mức độ | Phát hiện (bằng chứng trước khắc phục) | Khắc phục | Kiểm chứng sau khắc phục |
+|---|---|---|---|---|
+| F-9 | **Cao** | Policy tin `app.user_id` từ GUC. Đo được: `SET app.user_id = <nạn nhân>` + `SET app.tenant_id` trong transaction `app_rw` → `SELECT email FROM users` trả về **email của nạn nhân**; đổi sang user cùng tenant còn đọc được `channels`, `analyses` của tenant đó | Migration `0006`: mỗi context phải kèm `app.identity_sig = HMAC-SHA256(RLS_SIGNING_KEY, "user:<user>:<tenant>:<exp>")`. Policy đọc danh tính qua `app_identity_verified_context()` (`SECURITY DEFINER`, chủ `app_definer`, pin `search_path`), kiểm tra đủ GUC + hạn + UUID + chữ ký. Khoá ở bảng `app_rls_secret` (`FORCE RLS`, 0 policy, chủ `app_definer`) và trong bộ nhớ tiến trình | `tests/isolation/test_identity_forgery.py` (16 test): không ký / sai chữ ký / chữ ký khoá khác / chép chữ ký người khác / hết hạn / đổi tenant sau khi ký → **0 dòng** ở `users`, `tenants`, `channels`, `memberships` |
+| F-10 | **Cao** | Nhánh policy `current_user = 'app_worker'` cho phép role worker đọc/ghi **mọi** tenant: đo được `channels=2` (cả A và B), `background_jobs=2` chỉ với `SET ROLE`/đăng nhập `app_worker`, không cần context | `0006` xoá nhánh đó. Worker phải ký `app.worker_sig = HMAC("worker:<tenant>:<exp>")`; hàm xác minh trả tenant **chỉ khi** `session_user = 'app_worker'`. Policy dùng `tenant_id = app_identity_verified_worker_tenant()` | `tests/isolation/test_worker_scope.py` (12 test): không context → 0 dòng; chỉ thấy tenant đã ký; INSERT/UPDATE/DELETE tenant khác bị chặn; không đọc `users`/`tenants`; không EXECUTE `tenant_member_directory()`/`my_workspaces()`/hàm hash; `worker_tenant_ids_with_jobs()` chỉ trả `tenant_id` |
+| F-11 | **Trung bình** | `tenant_member_directory()` và `my_workspaces()` (`SECURITY DEFINER`) dùng `app.user_id` **chưa xác minh** → cùng đường mạo danh F-9, rò danh bạ email của tenant nạn nhân. Ngoài ra nhánh `current_user = 'app_worker'` trong hàm definer là **code chết** (trong hàm definer, `current_user` là chủ hàm) | Hai hàm chuyển sang `app_identity_verified_user()`/`app_current_tenant_id()` (đã ký); bỏ nhánh worker; `REVOKE EXECUTE` hai hàm này khỏi `app_worker`/`app_migrator` | `test_signed_context_cannot_reach_foreign_tenant_directory`, `test_forged_context_does_not_leak_member_directory`, `test_worker_cannot_call_pii_functions` (4 tham số) |
+| F-12 | **Trung bình** | Thuộc tính role và membership chéo chưa được kiểm chứng/ghim: nếu một role từng được cấp `BYPASSRLS`/`CREATEROLE` hoặc membership `app_definer` từ môi trường khác, RLS bị vô hiệu mà không có test nào phát hiện | `0006` chạy `ALTER ROLE ... NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION` cho 4 role và `REVOKE` membership hai chiều với `app_definer` | `tests/isolation/test_migrator_control.py` (10 test): thuộc tính role, không `SET ROLE`, `pg_auth_members` rỗng, `app_definer` `NOLOGIN`+`BYPASSRLS` |
+| F-13 | **Thấp** | Chưa có cơ chế phát hiện lệch khoá ký giữa API và database (nếu lệch, mọi request trả 0 dòng — fail-closed nhưng im lặng) | `RLS_SIGNING_KEY` bắt buộc ≥ 32 ký tự và khác giá trị dev ở production (guard startup); migration `0006` seed khoá vào `app_rls_secret`; test đối chiếu khoá DB với khoá tiến trình | `tests/unit/test_config.py`, `test_signing_key_matches_database_secret` |
+| F-14 | Thông tin (chấp nhận) | `0006` phải `CREATE OR REPLACE` hàm thuộc `app_definer` → credential migration cần quyền superuser (hoặc thành viên `app_definer`) | Migration kiểm tra quyền trước và báo lỗi rõ; credential chỉ ở service `migrate`, không có ở API/worker (F-1) | `_require_privilege()`; `test_api_worker_do_not_carry_migration_credential`; `docker compose config` |
+
+### 18.2 Bằng chứng thực thi (vòng 2)
+
+| Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|
+| 1. Giả mạo danh tính | Đăng nhập `app_rw`, `SET app.user_id/app.tenant_id` (không ký, sai chữ ký, chép chữ ký, hết hạn) rồi `SELECT` trên `users`, `tenants`, `channels`, `memberships` | Tất cả **0 dòng**; có chữ ký hợp lệ thì chỉ thấy đúng dữ liệu của mình |
+| 2. Impersonation qua API | 28 test `tests/isolation/test_sql_injection.py` (token hợp lệ nhưng `tid` tenant lạ, header `X-Tenant-Id`, path/body chứa tenant) | 403 `MEMBERSHIP_INACTIVE` / 404, không 5xx, không lộ dữ liệu |
+| 3. Worker đọc chéo tenant | Đăng nhập `app_worker`, thử đọc/ghi tenant khác không ký context | **0 dòng** / lỗi RLS; chỉ tenant đã ký là thấy dữ liệu |
+| 4. Least privilege của worker | `SELECT` `users`/`tenants`, EXECUTE hàm PII, `app_authorized_tenant_ids()` | `permission denied`; danh sách tenant uỷ quyền rỗng |
+| 5. Role migration | Thuộc tính role, `SET ROLE`, `pg_auth_members`, đọc `app_rls_secret` | Không superuser/BYPASSRLS/CREATEROLE; `SET ROLE` bị từ chối; không membership; `app_rls_secret` **permission denied** |
+| 6. Migration | `alembic upgrade head` trên DB trống; `downgrade 0005` rồi `upgrade head` trên DB có dữ liệu | `0001 → 0006`; dữ liệu giữ nguyên; policy/hàm được khôi phục đúng |
+| 7. Toàn bộ test + lint | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `gitleaks` | 198 passed, 2 skipped; 0 lỗi lint/mypy/bandit |
+
+### 18.3 Rủi ro còn lại của vòng 2
+
+1. **Lộ `RLS_SIGNING_KEY`** → ký được mọi danh tính. Bảo vệ: chỉ ở env runtime, không vào image/Git; xoay khoá bằng
+   migration cập nhật `app_rls_secret` + deploy đồng thời; `gitleaks` trong CI.
+2. **Replay trong TTL** (`RLS_CONTEXT_TTL_SECONDS`, mặc định 900s): context mới mỗi transaction nên cửa sổ ngắn;
+   có thể giảm TTL.
+3. **Chi phí xác minh**: mỗi policy gọi hàm xác minh (HMAC + 1 dòng). Đo dev ~0,05 ms/lần; có thể cache theo
+   transaction nếu Phase 2 tăng tải.
+4. **`0006` cần credential mạnh (F-14)**: chấp nhận, đã cô lập ở service `migrate`.
+5. **`app_migrator` vẫn có thể `NO FORCE RLS`** (chủ bảng): bảo vệ bằng cô lập credential (F-1) + test phát hiện.

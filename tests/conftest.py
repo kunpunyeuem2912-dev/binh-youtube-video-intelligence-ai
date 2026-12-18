@@ -43,6 +43,8 @@ os.environ["APP_AUTH_DB_PASSWORD"] = AUTH_DB_PASSWORD
 os.environ["APP_WORKER_DB_PASSWORD"] = WORKER_DB_PASSWORD
 os.environ["APP_MIGRATOR_DB_PASSWORD"] = MIGRATOR_DB_PASSWORD
 os.environ["SECRET_KEY"] = "test-secret-key-" + "a" * 48
+# Khoá ký identity context RLS: migration 0006 đọc biến này để seed `app_rls_secret`.
+os.environ["RLS_SIGNING_KEY"] = "test-rls-signing-key-" + "b" * 32
 os.environ["OAUTH_TOKEN_ENC_KEY"] = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
 os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"
 os.environ["STORAGE_BACKEND"] = "local"

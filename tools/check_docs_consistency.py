@@ -407,7 +407,7 @@ def check_numbers() -> None:
 ENV_PREFIXES = (
     "APP_", "SECRET_", "ACCESS_", "REFRESH_", "CORS_", "LOG_", "DATABASE_", "DB_",
     "GOOGLE_", "YOUTUBE_", "AI_", "GEMINI_", "OAUTH_", "FEATURE_", "RATE_", "JOB_",
-    "REDIS_", "STORAGE_", "MAX_", "FFMPEG_", "FFPROBE_", "VIDEO_", "VITE_", "TRUSTED_",
+    "REDIS_", "RLS_", "STORAGE_", "MAX_", "FFMPEG_", "FFPROBE_", "VIDEO_", "VITE_", "TRUSTED_",
 )
 
 

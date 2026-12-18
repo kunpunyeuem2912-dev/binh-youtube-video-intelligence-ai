@@ -13,6 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from tests.isolation.rls_context import set_user_context
+
 pytestmark = pytest.mark.asyncio
 
 TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -66,7 +68,7 @@ async def test_only_own_user_row_visible():
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        await set_user_context(conn, user_id=USER_A)
         emails = (await conn.execute(text("SELECT email FROM users"))).scalars().all()
     await engine.dispose()
     assert emails == ["user-a@example.com"]
@@ -76,8 +78,7 @@ async def test_other_tenant_not_readable():
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
         names = (await conn.execute(text("SELECT name FROM tenants"))).scalars().all()
         other = (
             await conn.execute(text("SELECT count(*) FROM tenants WHERE id = :b"), {"b": TENANT_B})
@@ -92,8 +93,7 @@ async def test_tenant_context_does_not_reveal_other_users():
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_B)})
+        await set_user_context(conn, user_id=USER_B, tenant_id=TENANT_A)
         rows = (await conn.execute(text("SELECT email FROM users"))).scalars().all()
     await engine.dispose()
     assert rows == ["user-b@example.com"]
@@ -104,7 +104,7 @@ async def test_cannot_insert_foreign_tenant():
     engine = await _app_engine()
     with pytest.raises(DBAPIError):
         async with engine.begin() as conn:
-            await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
+            await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
             await conn.execute(
                 text("INSERT INTO tenants (id, name, slug) VALUES (:b, 'Xâm nhập', 'xam-nhap')"),
                 {"b": TENANT_B},
@@ -118,7 +118,7 @@ async def test_cannot_delete_users_or_tenants():
     for statement in ("DELETE FROM users", "DELETE FROM tenants", "TRUNCATE TABLE users"):
         with pytest.raises((ProgrammingError, DBAPIError)):
             async with engine.begin() as conn:
-                await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+                await set_user_context(conn, user_id=USER_A)
                 await conn.execute(text(statement))
     await engine.dispose()
 
@@ -137,20 +137,16 @@ async def test_lookup_functions_are_narrow():
         assert found[0][1] == "active"
         assert missing == []
 
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
-        directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
-        assert directory == []  # chỉ có tenant context, chưa có danh tính
-
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
         directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
         assert directory == ["user-a@example.com"]
 
-        # giả mạo tenant B (không phải thành viên) → không lộ danh bạ
-        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_B)})
+        # context đã ký nhưng tenant B không phải nơi user A là thành viên → không lộ danh bạ
+        await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_B)
         directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
         assert directory == []
 
-        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        await set_user_context(conn, user_id=USER_A, tenant_id=TENANT_A)
         workspaces = (await conn.execute(text("SELECT name FROM my_workspaces()"))).scalars().all()
         assert workspaces == ["Tenant A"]
     await engine.dispose()

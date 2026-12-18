@@ -414,6 +414,11 @@ Bất biến: mỗi lần refresh tạo bản ghi mới và set `used_at` cho b�
 `FORCE ROW LEVEL SECURITY` chỉ được bật cho `users`/`tenants` ở `0003`; 16 bảng còn lại được bật ở `0005`
 (trước đó chủ bảng `app_migrator` đọc được dữ liệu mọi tenant — xem `SECURITY_PLAN.md` §17 F-2).
 
+Migration `0006_identity_signing` thay gốc tin cậy: policy không đọc GUC trần mà đọc danh tính **đã ký HMAC**
+qua `app_identity_verified_context()`. Bảng hạ tầng `app_rls_secret` (không nằm trong catalog 18 bảng nghiệp vụ)
+giữ khoá ký: `ENABLE` + `FORCE ROW LEVEL SECURITY`, **0 policy**, chủ sở hữu `app_definer`, không grant cho
+`app_rw`/`app_auth`/`app_worker`/`app_migrator` — nên chỉ hàm `SECURITY DEFINER` đọc được.
+
 ```sql
 -- migration 0002_rls: bật RLS (policy mặc định theo GUC)
 ALTER TABLE analyses ENABLE ROW LEVEL SECURITY;
@@ -421,17 +426,22 @@ ALTER TABLE analyses ENABLE ROW LEVEL SECURITY;
 -- migration 0005_force_rls: chủ bảng cũng phải chịu policy
 ALTER TABLE analyses FORCE ROW LEVEL SECURITY;
 
--- migration 0004: policy không tin GUC, đòi membership thật
+-- migration 0006: danh tính đã ký + membership thật; worker chỉ tenant của job
 CREATE POLICY tenant_isolation ON analyses FOR ALL
   USING (
-    tenant_id = app_current_tenant_id()
-    AND tenant_id IN (SELECT app_authorized_tenant_ids())
+    (tenant_id = app_current_tenant_id()
+     AND tenant_id IN (SELECT app_authorized_tenant_ids()))
+    OR tenant_id = app_identity_verified_worker_tenant()
   )
   WITH CHECK (
-    tenant_id = app_current_tenant_id()
-    AND tenant_id IN (SELECT app_authorized_tenant_ids())
+    (tenant_id = app_current_tenant_id()
+     AND tenant_id IN (SELECT app_authorized_tenant_ids()))
+    OR tenant_id = app_identity_verified_worker_tenant()
   );
 ```
+
+`app_current_user_id()`/`app_current_tenant_id()` từ `0006` trả `NULL` nếu chữ ký không hợp lệ, nên mọi policy
+cũ tự động fail-closed.
 
 Quy tắc vận hành:
 
@@ -440,12 +450,15 @@ Quy tắc vận hành:
   Chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
 - Role ứng dụng **không** có `CREATE` trên schema `public` hay trên database (`0005`), nên không tạo được hàm/bảng
   trùng tên để che hàm policy.
-- Mỗi request: `SET LOCAL app.tenant_id = '<uuid>'` trong transaction (SQLAlchemy event hook khi mở session).
-- Job worker set `app.tenant_id` theo `background_jobs.tenant_id`.
-- Nếu `app.tenant_id` rỗng → policy trả 0 dòng (fail-closed).
-- Đặt `app.tenant_id` sang tenant khác (SQL injection) vẫn **0 dòng**, vì `app_authorized_tenant_ids()` đọc membership thật
-  của `app.user_id`; ghi sang tenant khác → vi phạm `WITH CHECK`.
-- Worker (`current_user = 'app_worker'`) là role dịch vụ riêng, xử lý job theo từng tenant đã claim.
+- Mỗi transaction: `SET LOCAL` bốn biến `app.user_id`, `app.tenant_id`, `app.identity_exp`, `app.identity_sig`
+  (SQLAlchemy event hook `after_begin`). Chữ ký do `app/core/identity.py` tạo bằng `RLS_SIGNING_KEY`.
+- Job worker `SET LOCAL` ba biến `app.worker_tenant`, `app.worker_exp`, `app.worker_sig` theo
+  `background_jobs.tenant_id`; không dùng biến danh tính người dùng.
+- Thiếu GUC hoặc chữ ký sai/hết hạn → danh tính `NULL` → policy trả 0 dòng (fail-closed).
+- Đặt `app.tenant_id` sang tenant khác (SQL injection) vẫn **0 dòng**: chữ ký phủ cả `user_id` lẫn `tenant_id`, và
+  `app_authorized_tenant_ids()` đọc membership thật; ghi sang tenant khác → vi phạm `WITH CHECK`.
+- Worker chỉ thấy tenant đã ký trong `app.worker_tenant`; nhánh `current_user = 'app_worker'` (đọc mọi tenant) đã bị xoá
+  ở `0006`. Hàm xác minh worker còn đòi `session_user = 'app_worker'`.
 - Test bắt buộc: tenant A không đọc được 1 dòng nào của tenant B trên cả 16 bảng.
 - `audit_logs` có policy riêng: `app_rw` chỉ thấy dòng cùng tenant; dòng `tenant_id IS NULL` chỉ đọc được bằng role `app_auditor` (dùng cho SYS-04).
 
@@ -474,7 +487,11 @@ Hệ quả: đăng ký tài khoản sinh `id` phía client và đặt `app.user_
 
 | Hàm | Trả về | Dùng ở |
 |---|---|---|
-| `auth_user_by_email(citext)` | 1 user theo email: `id, email, full_name, status, is_email_verified, password_hash, failed_login_count, locked_until, last_login_at` | đăng nhập, quên mật khẩu, kiểm tra email trùng, mời thành viên |
+| `app_identity_verified_context()` | `(user_id, tenant_id)` đã xác minh HMAC + hạn; `NULL` nếu sai | mọi policy, `app_current_user_id()`, `app_current_tenant_id()` |
+| `app_identity_verified_worker_tenant()` | tenant của job nếu chữ ký worker hợp lệ **và** `session_user = 'app_worker'` | nhánh worker của policy |
+| `auth_user_by_email(citext)` | 1 user theo email: `id, email, full_name, status, is_email_verified, failed_login_count, locked_until, last_login_at` (**không** còn `password_hash` từ `0004`) | đăng nhập, quên mật khẩu, kiểm tra email trùng, mời thành viên |
+| `auth_credentials_by_email(citext)` | `(id, password_hash)` — chỉ `app_auth` được EXECUTE | xác thực mật khẩu |
+| `auth_password_hash_by_id(uuid)` | `password_hash` — chỉ `app_auth` được EXECUTE | đổi mật khẩu, kiểm tra token reset |
 | `auth_tenant_slug_exists(text)` | boolean | sinh slug workspace |
 | `tenant_member_directory()` | `id, email, full_name, status` của thành viên tenant hiện tại | TEN-03 (không đọc `users`) |
 | `my_workspaces()` | `tenant_id, name, slug, role` của user hiện tại | AUTH-07 `/auth/me` |
@@ -518,7 +535,8 @@ không có đường đọc hàng loạt.
 | `0003_least_privilege` | RLS theo hàng cho `users`/`tenants`, 6 policy, thu hồi `DELETE`, 5 hàm `SECURITY DEFINER` |
 | `0004_security_roles` | Tách role `app_auth`/`app_worker`/`app_migrator`/`app_definer`, chuyển ownership schema, policy theo membership, cô lập cột `password_hash` |
 | `0005_force_rls` | `FORCE ROW LEVEL SECURITY` cho toàn bộ 18 bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng |
-| `0006_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0006_identity_signing` | Ký HMAC identity context (`app.identity_*`, `app.worker_*`), bảng `app_rls_secret`, xoá nhánh worker đọc mọi tenant, siết thuộc tính role |
+| `0007_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
 Alembic: `backend/migrations/`, URL đọc từ `MIGRATION_DATABASE_URL` (không hardcode, không fallback sang `DATABASE_URL`
 của ứng dụng — `backend/migrations/env.py`).
@@ -536,8 +554,10 @@ của ứng dụng — `backend/migrations/env.py`).
   `app_migrator` (chủ schema), `app_definer` (`NOLOGIN BYPASSRLS`, chủ hàm definer), `app_auditor` (đọc kiểm toán).
   `app_rw` bị `REVOKE DELETE` trên `audit_logs`, `users`, `tenants`. Migration đầu tiên chạy bằng role owner của database
   (cần quyền tạo schema); từ `0004` mọi object thuộc `app_migrator`.
-- **Biến phiên RLS**: `app.tenant_id`, `app.user_id`, `app.invitation_token`, `app.refresh_token` — đặt bằng
+- **Biến phiên RLS**: `app.user_id`, `app.tenant_id`, `app.identity_exp`, `app.identity_sig`,
+  `app.worker_tenant`, `app.worker_exp`, `app.worker_sig`, `app.invitation_token`, `app.refresh_token` — đặt bằng
   `set_config(..., true)` trong transaction (`SET LOCAL`), nên không rò rỉ giữa các request dùng lại connection.
+  `app.invitation_token`/`app.refresh_token` là capability token: policy cho đọc đúng hàng có hash khớp.
 - **Policy đặc biệt**: `memberships`/`refresh_tokens` cho phép đọc theo `app.user_id` (chọn workspace khi đăng nhập,
   thu hồi phiên), `invitations` cho phép đọc theo `app.invitation_token`, `refresh_tokens` cho phép đọc theo
   `app.refresh_token`. Mọi `WITH CHECK` vẫn giới hạn theo tenant hoặc user.
@@ -546,8 +566,11 @@ của ứng dụng — `backend/migrations/env.py`).
   `created_at` phía client để không dùng `RETURNING`.
 - **Token đặt lại mật khẩu là stateless**: JWT 30 phút, claim `pwf` = vân tay `password_hash`, nên token tự vô hiệu
   sau khi đổi mật khẩu — không cần bảng riêng, không lệch với 18 bảng ở trên.
-- **Worker** claim job theo từng tenant (đặt `app.tenant_id` rồi `FOR UPDATE SKIP LOCKED`), nên không cần role
-  `BYPASSRLS` nào có thể đăng nhập.
+- **Worker** claim job theo từng tenant: `worker_tenant_ids_with_jobs()` chỉ trả `tenant_id` có job đến hạn (đường đọc
+  chéo tenant duy nhất còn lại, không chứa dữ liệu người dùng), sau đó ký context worker cho tenant đó rồi
+  `FOR UPDATE SKIP LOCKED`. Không cần role `BYPASSRLS` nào đăng nhập được.
+- **`0006` cần credential migration mạnh hơn**: phải `CREATE OR REPLACE` các hàm thuộc `app_definer` (superuser hoặc
+  thành viên `app_definer`); migration kiểm tra trước và báo lỗi rõ ràng. Credential này chỉ ở service `migrate`.
 - **Downgrade không drop role**: `app_rw`/`app_auditor` là đối tượng cấp cluster (dùng chung mọi database trên cùng
   server), nên `0002_rls.downgrade()` chỉ thu hồi policy/quyền trong database hiện tại. Nhờ vậy
   `upgrade head → downgrade base → upgrade head` chạy được mà không phá database dev/test khác.
