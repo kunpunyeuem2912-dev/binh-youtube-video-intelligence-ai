@@ -39,9 +39,7 @@ async def process_tenant(tenant_id: uuid.UUID, worker_id: str, max_jobs: int = 1
     processed = 0
     while processed < max_jobs:
         async with session_scope(worker_tenant=tenant_id, role=ROLE_WORKER) as db:
-            claimed = await jobs_service.claim_next_for_tenant(
-                db, tenant_id=tenant_id, worker_id=worker_id
-            )
+            claimed = await jobs_service.claim_next_for_tenant(db, tenant_id=tenant_id, worker_id=worker_id)
             job_id = claimed.id if claimed is not None else None
             job_kind = claimed.kind if claimed is not None else ""
         if job_id is None:
