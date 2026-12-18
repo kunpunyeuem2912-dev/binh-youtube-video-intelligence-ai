@@ -8,9 +8,14 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 
 ## 2. Trạng thái hiện tại
 
-- **Phase 0 hoàn thành và đã được chủ dự án xác nhận (2026-12-18)**: chỉ có tài liệu + skeleton thư mục, **chưa có mã nguồn chạy được**.
-- Không có `docker-compose.yml`, `package.json`, `requirements.txt` — sẽ tạo ở Phase 1/4.
-- Không tự ý triển khai 10 agent khi chưa được xác nhận sang Phase 1/3.
+- **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
+- Backend chạy thật: FastAPI + 18 bảng ORM + 3 migration (schema, RLS, least privilege) + auth + tenancy/RBAC + lời mời + quota + worker job.
+- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, **119 test** (117 + 2 test Redis).
+- CI có 4 job: Backend (ruff + mypy + 119 test với PostgreSQL 16 + Redis 7), Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks).
+- CI chạy trên `pull_request` và push vào `main`; PR #1 đã xanh thật (`67 passed`). Push lên nhánh tính năng
+  KHÔNG tạo run — đừng kết luận CI từ việc không thấy run.
+- **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
+- Google OAuth để kết nối kênh YouTube (phục vụ YouTube Analytics) vẫn nằm trong kế hoạch P1/P2 — **không được xoá**.
 
 ## 3. Nguồn sự thật
 
@@ -48,6 +53,94 @@ python3 tools/check_docs_consistency.py
 - Không comment mô tả lại code; chỉ comment cho bất biến/ngữ nghĩa không hiển nhiên.
 - Chuỗi UI tiếng Việt tập trung ở `frontend/src/i18n/vi.ts`.
 
+## 5b. Bài học kỹ thuật bắt buộc nhớ (Phase 1)
+
+1. `SET LOCAL` (set_config với `is_local=true`) chỉ sống trong transaction. Sau khi transaction kết thúc, GUC trở thành
+   chuỗi rỗng `''` chứ không phải `NULL` → mọi policy phải dùng `nullif(current_setting(..., true), '')::uuid`.
+2. `INSERT ... RETURNING` chịu cả policy `SELECT`. Vì vậy không dùng ORM `RETURNING` cho `audit_logs` toàn cục
+   (`tenant_id IS NULL`): service audit sinh `id`/`created_at` phía client.
+3. Lỗi đăng nhập sai phải `await db.commit()` trước khi raise, nếu không bộ đếm sai mật khẩu/lockout bị rollback.
+4. Refresh token được tra cứu bằng GUC `app.refresh_token`; trước khi UPDATE thu hồi family phải `apply_rls(... tenant_id, user_id)`
+   vì `WITH CHECK` chỉ cho tenant hoặc user.
+5. Worker claim job theo từng tenant (không dùng role `BYPASSRLS` có thể đăng nhập) và phải ký `app.worker_sig`
+   cho đúng tenant đó (từ `0006`).
+6. `email-validator` từ chối TLD đặc biệt (`.test`, `.local`) → test dùng `@example.com`.
+7. `set_rls_context()` phải gọi TRƯỚC truy vấn đầu tiên của session; gọi sau `db.get(...)` thì context không có tác dụng
+   (đã từng gây lỗi MEMBERSHIP_INACTIVE, nay có test RBAC bắt được).
+8. Role `app_rw`/`app_auditor` là cấp cluster: migration downgrade cố ý KHÔNG drop role để không phá database khác.
+9. `users`/`tenants` có RLS theo hàng (migration `0003`): `app_rw` chỉ thấy chính user (`app.user_id`) và tenant hiện tại
+   (`app.tenant_id`). Muốn đọc toàn cục phải dùng hàm `SECURITY DEFINER` trong `app/db/functions.py` — đừng thêm
+   `select(User)`/`select(Tenant)` mới vào service (sẽ trả 0 dòng chứ không báo lỗi, dễ gây bug âm thầm).
+10. Mọi hàm `SECURITY DEFINER` phải `SET search_path = public, pg_temp` và `REVOKE ALL ... FROM PUBLIC` rồi mới
+   `GRANT EXECUTE TO app_rw`; test `test_db_privileges.py` kiểm tra điều này.
+11. Đăng ký tài khoản phải sinh `id` phía client (uuid4) và `apply_rls(...)` TRƯỚC khi INSERT user/tenant vì policy
+   `WITH CHECK` yêu cầu `id = app.user_id` / `id = app.tenant_id`.
+12. Worker không được `SELECT id FROM tenants` (RLS chặn); dùng `worker_tenant_ids_with_jobs()`.
+13. `get_principal` kiểm tra `users.status`/`locked_until` mỗi request → token còn hạn vẫn bị chặn khi tài khoản bị khoá.
+14. Bandit B105 báo nhầm enum (`LLM_TOKEN_IN`) → dùng `# nosec B105` kèm lý do, không tắt cả rule.
+15. `pip-audit` fail khi dependency có CVE: nâng version trong `requirements.txt` (đã nâng `cryptography` lên `>=50,<51`).
+16. RLS **không tin** `app.tenant_id`: policy đòi `tenant_id IN (SELECT app_authorized_tenant_ids())` — membership thật của
+    `app.user_id`. Thêm bảng tenant mới thì dùng đúng biểu thức `TENANT_MATCH` trong `0004_security_roles.py`.
+17. `memberships` có 4 policy tách theo lệnh (select/insert/update/delete) để chặn tự thêm mình vào tenant khác; đừng gộp
+    thành `FOR ALL`.
+18. `password_hash` bị cô lập ở tầng cột: `app_rw` không `SELECT` được; chỉ `app_auth` EXECUTE
+    `auth_credentials_by_email`/`auth_password_hash_by_id`. Endpoint xác thực phải dùng `get_auth_db`.
+19. `app_worker` là role riêng: chỉ chạm bảng tenant **trong tenant đã ký** + `worker_tenant_ids_with_jobs()`, không đọc
+    `users`/`tenants`, không EXECUTE `tenant_member_directory()`/`my_workspaces()`. Nhánh policy
+    `current_user = 'app_worker'` (đọc mọi tenant) đã bị xoá ở `0006` — đừng thêm lại.
+    Test `tests/isolation/test_role_privileges.py` chạy bằng đúng credential của từng role (không dùng superuser).
+20. Worker trong Docker không được dùng healthcheck của image (kiểm tra cổng 8000) — compose override bằng kiểm tra
+    `/proc/1/cmdline`.
+21. Test đọc metadata schema (`information_schema`) phải dùng connection quản trị: `app_rw` chỉ thấy cột nó có quyền.
+22. `ENABLE ROW LEVEL SECURITY` **không** chặn chủ bảng: phải `FORCE ROW LEVEL SECURITY` (migration `0005`). Trước `0005`,
+    `app_migrator` (chủ 19 bảng) đọc được dữ liệu của mọi tenant. Thêm bảng tenant mới → thêm vào `TENANT_TABLES` của `0005`
+    và bật `FORCE` ngay trong migration tạo bảng.
+23. Vì bảng đã `FORCE RLS`, migration backfill dữ liệu bằng `app_migrator` sẽ bị policy lọc âm thầm. Cần đọc/ghi toàn bộ thì
+    `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY` đầu migration và bật lại ở cuối (role chủ bảng được phép).
+24. Docker Compose **không** dùng `env_file: .env` cho `api`/`worker`: chỉ khai báo từng biến trong `environment`, để
+    `MIGRATION_DATABASE_URL` (DSN owner) và mật khẩu role khác không vào runtime. `tests/unit/test_compose_secrets.py` chặn tái phát.
+25. `backend/migrations/env.py` chỉ đọc `MIGRATION_DATABASE_URL` (fail-closed). Alembic không bao giờ chạy bằng `DATABASE_URL`
+    của ứng dụng (`app_rw` không có quyền DDL).
+26. `verify_runtime_role()` chạy lúc startup API/worker: role có `rolsuper`/`rolbypassrls`/`rolcreaterole` bị từ chối. Khi test
+    cần superuser thì dùng `MIGRATION_DATABASE_URL` qua `create_async_engine` riêng, đừng đổi `DATABASE_URL`.
+27. Test cách ly phải **có dữ liệu thật** trong bảng được assert. `test_app_migrator_is_still_subject_to_rls` từng xanh giả vì
+    assert `channels == 0` trên bảng rỗng (xem `SECURITY_PLAN.md` §17 F-3).
+28. Role `app_*` là **cấp cluster**: chạy `pytest` sẽ đặt lại mật khẩu role theo `APP_*_DB_PASSWORD` của conftest
+    (mặc định `*_dev_password`), làm container `api`/`worker` đang chạy mất kết nối nếu `.env` dùng mật khẩu khác.
+    Cách tránh: export `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD`
+    trùng `.env`, hoặc chạy `tools/align_db_role_passwords.sh` (đọc `.env`, `ALTER ROLE` lại, restart api/worker).
+29. Hàm policy gọi không schema-qualified vẫn an toàn (PostgreSQL lưu policy theo OID), nhưng role ứng dụng **không** được có
+    `CREATE` trên `public`/database — đó là hàng rào thật chống shadowing (`0005` + test).
+30. **Danh tính RLS phải có chữ ký** (`0006`): `set_rls_context()`/`apply_rls()` tự ký `app.identity_sig` bằng
+    `RLS_SIGNING_KEY`. Không bao giờ `SET app.user_id` bằng tay trong code ứng dụng — GUC trần bị policy bỏ qua (0 dòng).
+    Test muốn mô phỏng request hợp lệ phải dùng `tests/isolation/rls_context.py::set_user_context`.
+31. Trong hàm `SECURITY DEFINER`, `current_user` là **chủ hàm**, không phải caller. Cần biết role gọi thì dùng
+    `session_user` (hàm xác minh worker dựa vào đây). Nhánh `current_user = 'app_worker'` bên trong hàm definer là code chết.
+32. `hmac()` của pgcrypto trong schema `public` chỉ có bản `(bytea, bytea, text)` — phải `convert_to(msg, 'UTF8')`, nếu không
+    PostgreSQL báo `function public.hmac(text, bytea, unknown) does not exist`.
+33. `app_rls_secret` thuộc `app_definer`, bật `FORCE RLS` + **0 policy** và không grant cho role ứng dụng. `app_migrator`
+    cũng không đọc được (permission denied) — đừng thêm grant để "tiện debug".
+34. `0006` phải `CREATE OR REPLACE` hàm thuộc `app_definer` nên credential migration cần superuser (hoặc thành viên
+    `app_definer`); migration kiểm tra trước và báo lỗi rõ. Credential này chỉ ở service `migrate`.
+35. Lệch khoá ký giữa API và DB gây 0 dòng **âm thầm**: `test_signing_key_matches_database_secret` so khoá tiến trình với
+    `app_rls_secret`; khi đổi `RLS_SIGNING_KEY` phải chạy migration cập nhật khoá rồi mới deploy code.
+36. **`tenants_self_select` chỉ so `id = app_current_tenant_id()`** (không đòi membership) vì lúc đăng ký phải
+    `INSERT … RETURNING` tenant trước khi membership tồn tại. Siết policy này theo membership sẽ làm đỏ toàn bộ luồng
+    đăng ký (`new row violates row-level security policy for table "tenants"`). Đã thử và revert; xem R-3 ở
+    `SECURITY_PLAN.md` §18.3.
+37. **Sau khi chạy `pytest`, mật khẩu role bị đặt lại** (`TEST_*_DB_PASSWORD`) → `api`/`worker` của stack dev chết với
+    `password authentication failed`. Chạy `sudo bash tools/align_db_role_passwords.sh` rồi `docker compose restart api worker`.
+38. **`tenants_self_select/update` đòi membership từ `0007`** với hai ngoại lệ có kiểm soát: tenant rỗng
+    (`app_tenant_has_no_members`) cho luồng đăng ký và lời mời đang chờ (`app_invitation_allows_membership`).
+    Thêm luồng mới đọc tenant trước khi membership tồn tại → phải mở rộng policy **và** thêm test, nếu không
+    sẽ gặp `new row violates row-level security policy for table "tenants"`.
+39. **Guard khởi động đòi FORCE RLS** trên mọi bảng có cột `tenant_id` (`verify_runtime_role`). Bảng tenant mới
+    mà quên `ENABLE`+`FORCE ROW LEVEL SECURITY` sẽ làm api/worker **không khởi động** — đây là chủ đích
+    (fail-closed), không phải lỗi.
+40. **Không hardcode khoá trong workflow**: gitleaks bắt mọi literal giống API key (`generic-api-key`). CI sinh khoá
+    bằng `secrets.token_urlsafe(48)` ghi vào `$GITHUB_ENV` ở bước "Generate RLS signing key"; nếu vô tình commit literal
+    thì phải rewrite commit (amend + force-with-lease), vì gitleaks quét cả lịch sử của nhánh.
+
 ## 6. Môi trường phát triển hiện tại
 
 | Công cụ | Trạng thái |
@@ -57,6 +150,8 @@ python3 tools/check_docs_consistency.py
 | Docker | 29.10.2 (daemon có sẵn) |
 | ffmpeg / ffprobe | **chưa cài** — phải thêm vào Dockerfile ở Phase 2 |
 | psql client | **chưa cài** — dùng `docker exec` vào container db |
+| PostgreSQL | 16.16 trong container Docker (cổng 5432), role `app_rw` + `postgres` |
+| Python venv | `.venv` ở gốc repo (fastapi, sqlalchemy, alembic, pytest, ruff) |
 | Git | shallow clone (`git rev-parse --is-shallow-repository` = true) |
 
 Ghi chú: `.gitignore` có `var/`, nên thư mục runtime `var/storage` không được commit; ứng dụng tự tạo khi chạy.
@@ -64,13 +159,27 @@ Ghi chú: `.gitignore` có `var/`, nên thư mục runtime `var/storage` không 
 ## 7. Lệnh thường dùng
 
 ```bash
-python3 tools/check_docs_consistency.py   # kiểm tra nhất quán tài liệu (Phase 0)
-git status --short                        # xem thay đổi
-# Phase 1+:
-# docker compose up --build
-# pytest tests -q
-# alembic upgrade head
-# ruff check . && mypy backend
+# Tài liệu
+python3 tools/check_docs_consistency.py
+
+# Chất lượng mã
+.venv/bin/ruff check backend tests
+.venv/bin/ruff format --check backend tests
+
+# Test (cần PostgreSQL; tạo DB byvia_test rồi migrate tự động)
+.venv/bin/python -m pytest
+TEST_DB_HOST=127.0.0.1 TEST_DB_ADMIN_PASSWORD=byvia .venv/bin/python -m pytest tests/isolation -q
+
+# Migration
+cd backend && MIGRATION_DATABASE_URL=postgresql+asyncpg://postgres:byvia@127.0.0.1:5432/byvia_dev \
+  APP_DB_PASSWORD=app_rw_dev_password ../.venv/bin/alembic -c alembic.ini upgrade head
+
+# Chạy app / worker
+cd backend && ../.venv/bin/uvicorn app.main:app --reload
+cd backend && ../.venv/bin/python -m app.worker --once
+
+# Toàn bộ stack
+docker compose up -d --build
 ```
 
 ## 8. Agent key chính thức (không đổi tên)
@@ -81,4 +190,6 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
 
 ## 9. Việc cần làm tiếp
 
-Xem `TASK_TRACKER.md`. Phase 1 bắt đầu từ `T1-01`. Trước khi bắt đầu, cần chủ dự án trả lời 6 câu hỏi mở ở `TASK_TRACKER.md` §4.
+Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,
+Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật mypy trong CI; rate limit đã có Redis
+(`REDIS_URL`), chỉ cần đặt biến khi chạy nhiều instance.

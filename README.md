@@ -4,8 +4,9 @@ Multi-Agent YouTube Analytics & Content Intelligence SaaS
 
 Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Director** điều phối **10 AI Agent** chuyên môn. Giao diện tiếng Việt, responsive trên Android/iPhone/iPad/desktop.
 
-> **Trạng thái: Phase 0 — Kiến trúc & tài liệu hoàn tất và đã được xác nhận. Chưa có mã nguồn ứng dụng.**
-> Chưa triển khai 10 agent. Phase 1 chưa bắt đầu, đang chờ quyết định của chủ dự án.
+> **Trạng thái: Phase 0 (tài liệu) + Phase 1 (nền tảng backend) hoàn tất.**
+> Đã có backend chạy thật: xác thực, đa tenant có RLS, phân quyền, lời mời, quota, worker job, Docker + CI.
+> **Chưa có frontend và chưa triển khai 10 agent** — thuộc Phase 2–5, đang chờ xác nhận sang Phase 2.
 
 ## Tài liệu
 
@@ -15,8 +16,9 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) | 18 bảng, 12 enum, chỉ mục, Row-Level Security đa tenant |
 | [API_SPECIFICATION.md](API_SPECIFICATION.md) | 48 endpoint, xác thực, phân quyền, định dạng lỗi, SSE |
 | [SECURITY_PLAN.md](SECURITY_PLAN.md) | Mô hình mối đe doạ, mã hoá token OAuth, quản lý secret, runbook sự cố |
+| [SECURITY_VERIFICATION.md](SECURITY_VERIFICATION.md) | Báo cáo xác minh bảo mật cuối: bảng PASS/FAIL, bằng chứng đo được, lệnh tái lập |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
-| [TASK_TRACKER.md](TASK_TRACKER.md) | 60 task, trạng thái, câu hỏi mở cần quyết định |
+| [TASK_TRACKER.md](TASK_TRACKER.md) | 84 task, trạng thái, câu hỏi mở cần quyết định |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |
 
 ## Cấu trúc repository
@@ -67,12 +69,48 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 4. Không API key trong frontend hoặc trong git; chỉ `.env` phía server.
 5. Mỗi finding có `kind`: `observed` / `derived` / `estimated` / `unavailable` — UI hiển thị rõ.
 
-## Chạy cục bộ (sẽ hoàn thiện ở Phase 1–2)
+## Chạy cục bộ
+
+### Cách 1 — Docker Compose (khuyến nghị)
 
 ```bash
-cp .env.example .env          # điền SECRET_KEY, DATABASE_URL, GEMINI_API_KEY, YOUTUBE_API_KEY
-docker compose up --build     # db + api + worker
-# http://localhost:8000/api/v1/health/ready
+cp .env.example .env
+python3 -c "import secrets,base64;print('SECRET_KEY='+secrets.token_urlsafe(48));print('RLS_SIGNING_KEY='+secrets.token_urlsafe(48));print('OAUTH_TOKEN_ENC_KEY='+base64.b64encode(secrets.token_bytes(32)).decode())"
+# dán 3 giá trị vừa sinh vào .env
+docker compose up -d --build     # db + migrate + api + worker
+curl http://localhost:8000/api/v1/health/ready
+# {"status":"ok","database":"ok","migrations":"0007"}
+```
+
+`RLS_SIGNING_KEY` là khoá HMAC ký identity context của RLS: API/worker ký `(user_id, tenant_id, exp)` cho mỗi
+transaction, database xác minh trước khi policy chạy. Thiếu khoá (hoặc khoá khác khoá đã seed trong bảng
+`app_rls_secret`) thì mọi truy vấn trả 0 dòng — fail-closed. Production bắt buộc đặt khoá ≥ 32 ký tự, khác giá trị
+dev mặc định; migration `0006` đọc đúng biến này khi seed khoá.
+
+Phân quyền credential trong Compose (không dùng `env_file`): `.env` chỉ dùng để nội suy `${...}`, mỗi service
+khai báo đúng biến của mình. `api` nhận `DATABASE_URL` (`app_rw`) + `AUTH_DATABASE_URL` (`app_auth`), `worker` nhận
+`DATABASE_URL` + `WORKER_DATABASE_URL` (`app_worker`), và **chỉ** service `migrate` nhận `MIGRATION_DATABASE_URL`
+cùng mật khẩu các role. Ở `api`/`worker`, `MIGRATION_DATABASE_URL` được đặt rỗng; production sẽ từ chối khởi động
+nếu biến này khác rỗng, hoặc nếu role kết nối có `rolsuper`/`rolbypassrls`/`rolcreaterole`.
+
+Sau khi chạy `pytest` (migration test đặt lại mật khẩu role cấp cluster), nếu container `api`/`worker` báo
+`password authentication failed`, căn lại mật khẩu theo `.env`:
+
+```bash
+tools/align_db_role_passwords.sh
+```
+
+### Cách 2 — Chạy trực tiếp (dev)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r backend/requirements-dev.txt
+cp .env.example .env    # điền DATABASE_URL, MIGRATION_DATABASE_URL, APP_DB_PASSWORD, SECRET_KEY, RLS_SIGNING_KEY, OAUTH_TOKEN_ENC_KEY
+
+cd backend
+alembic -c alembic.ini upgrade head        # dùng MIGRATION_DATABASE_URL
+uvicorn app.main:app --reload              # http://localhost:8000/docs
+python -m app.worker                       # tiến trình xử lý background_jobs
 ```
 
 Frontend (Phase 4):
@@ -80,6 +118,46 @@ Frontend (Phase 4):
 ```bash
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
+
+## Kiểm thử và chất lượng mã
+
+```bash
+python -m pytest                      # 119 test (cần PostgreSQL 16; không có Redis thì 2 test Redis bị skip → 117)
+ruff check backend tests              # lint
+ruff format --check backend tests     # format
+python -m mypy                        # type check (40 file, 0 lỗi)
+python3 tools/check_docs_consistency.py
+```
+
+Test dùng PostgreSQL thật (không mock DB): tạo database `byvia_test`, chạy migration, rồi kiểm tra cách ly tenant
+ở cả tầng API và tầng RLS. Biến `TEST_DB_*` cho phép trỏ tới server khác (CI dùng đúng cơ chế này).
+
+Bộ test bảo mật chạy bằng **đúng role database** của từng thành phần, không dùng superuser để kiểm chứng quyền:
+
+| File | Chứng minh |
+|---|---|
+| `tests/isolation/test_rls.py` | RLS chặn đọc/ghi chéo tenant; `app.tenant_id` một mình không đủ |
+| `tests/isolation/test_tenant_context_tamper.py` | Giả mạo `app.tenant_id`/`app.user_id` (mô phỏng SQL injection) không đọc, không ghi, không tự thêm membership, không nâng role |
+| `tests/isolation/test_role_privileges.py` | `app_rw` không đọc được `password_hash`, không `DELETE` `users/tenants`; `app_auth` chỉ đọc hash theo đúng email; `app_worker` không chạm bảng danh tính; không role nào là superuser/BYPASSRLS |
+| `tests/isolation/test_db_privileges.py` | Quyền bảng/cột/hàm đúng thiết kế least-privilege |
+| `tests/integration/test_auth_hardening.py` | Không endpoint nào trả hash; token, cookie, audit, rate limit |
+
+Ba URL kết nối theo role: `DATABASE_URL` (`app_rw`), `AUTH_DATABASE_URL` (`app_auth`), `WORKER_DATABASE_URL` (`app_worker`).
+Chi tiết ma trận quyền: `SECURITY_PLAN.md` §5.1.
+
+## API đã có (Phase 1)
+
+| Nhóm | Endpoint |
+|---|---|
+| Hệ thống | `GET /api/v1/health`, `GET /api/v1/health/ready`, `GET /api/v1/meta/limits` |
+| Xác thực | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me`, `POST /auth/invitations/accept` |
+| Workspace | `GET/PATCH /tenants/current`, `GET /tenants/current/members`, `PATCH/DELETE /tenants/current/members/{id}`, `POST /tenants/current/invitations`, `DELETE /tenants/current/invitations/{id}` |
+
+Đặc điểm bảo mật đã kiểm chứng bằng test: refresh token rotation + phát hiện dùng lại, cookie httpOnly + CSRF,
+khoá tài khoản sau 5 lần sai, RLS chặn đọc/ghi chéo tenant, `audit_logs` không thể xoá bằng role ứng dụng,
+token cũ bị vô hiệu khi đổi role (TOKEN_STALE), workspace bị tạm ngưng bị chặn (TENANT_SUSPENDED).
+
+Migration được kiểm tra đảo ngược (`upgrade → downgrade → upgrade`) và so khớp ORM ↔ database (bảng, cột, 12 enum).
 
 ## Kiểm tra tính nhất quán tài liệu
 

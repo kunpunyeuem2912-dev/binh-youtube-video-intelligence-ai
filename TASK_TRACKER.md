@@ -1,6 +1,6 @@
 # TASK TRACKER — BÌNH YOUTUBE VIDEO INTELLIGENCE AI
 
-> Cập nhật lần cuối: 2026-12-18 · Phase hiện tại: **P0 hoàn thành (đã xác nhận), chưa bắt đầu P1**
+> Cập nhật lần cuối: 2026-12-18 · Phase hiện tại: **P1 hoàn thành nền tảng backend, chờ xác nhận sang P2**
 > Trạng thái hợp lệ: `todo`, `in_progress`, `done`, `blocked`
 
 ## 1. Tổng hợp theo phase
@@ -8,14 +8,14 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 11 | 0 | 0 | 11 | 0 |
+| P1 | 35 | 35 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
 | P5 | 6 | 0 | 0 | 6 | 0 |
 | P6 | 6 | 0 | 0 | 6 | 0 |
 | P7 | 5 | 0 | 0 | 5 | 0 |
-| **Tổng** | **60** | **9** | **0** | **51** | **0** |
+| **Tổng** | **77** | **37** | **0** | **40** | **0** |
 
 ## 2. Danh sách task
 
@@ -30,17 +30,41 @@
 | T0-07 | Tạo cấu trúc thư mục + `.env.example` + `AGENTS.md` | P0 | done | T0-02 | Có README con trong mỗi thư mục |
 | T0-08 | Cập nhật `README.md` (giữ nội dung gốc) | P0 | done | T0-06 | Thêm giới hạn, chi phí, quickstart |
 | T0-09 | Viết `tools/check_docs_consistency.py` và chạy xanh | P0 | done | T0-03, T0-04, T0-05 | 8 nhóm kiểm tra |
-| T1-01 | Khởi tạo `backend/` (FastAPI app, settings, logging, error handler) | P1 | todo | T0-09 | pydantic-settings, fail-fast production |
-| T1-02 | SQLAlchemy models 18 bảng + Alembic `0001_initial` | P1 | todo | T1-01 | Khớp `DATABASE_SCHEMA.md` |
-| T1-03 | Migration `0002_rls`: bật RLS, policy, role `app_rw` | P1 | todo | T1-02 | `FORCE ROW LEVEL SECURITY` |
-| T1-04 | Auth: register/login/refresh rotation/reuse detection/logout | P1 | todo | T1-02 | Argon2id, JWT 15m, cookie httpOnly |
-| T1-05 | Auth: forgot/reset password + audit log | P1 | todo | T1-04 | Token một lần, TTL 30m |
-| T1-06 | Tenancy middleware + `require_role` + repository pattern | P1 | todo | T1-03 | `tenant_id` chỉ từ JWT |
-| T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | todo | T1-06 | In-process, thay Redis sau |
-| T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | todo | T1-02 | `JOB_EXECUTOR=worker` |
-| T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | todo | T1-01 | ruff, mypy, bandit, pip-audit, gitleaks |
-| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | todo | T1-03, T1-04 | Bắt buộc xanh trước P2 |
-| T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | todo | T1-06 | Token hash một lần, TTL 7 ngày |
+| T1-01 | Khởi tạo `backend/` (FastAPI app, settings, logging, error handler) | P1 | done | T0-09 | `app/main.py`, `core/{config,errors,logging}.py`; fail-fast khi thiếu secret ở production |
+| T1-02 | SQLAlchemy models 18 bảng + Alembic `0001_initial` | P1 | done | T1-01 | `models/*` 18 bảng + `0001_initial_schema.py`; đã chạy trên PostgreSQL 16 |
+| T1-03 | Migration `0002_rls`: bật RLS, policy, role `app_rw` | P1 | done | T1-02 | `0002_rls.py`: role `app_rw`/`app_auditor`, 16 policy, trigger `updated_at`; kiểm chứng bằng test |
+| T1-04 | Auth: register/login/refresh rotation/reuse detection/logout | P1 | done | T1-02 | Argon2id, JWT 15 phút, refresh rotation + phát hiện reuse, lockout 5 lần/15 phút |
+| T1-05 | Auth: forgot/reset password + audit log | P1 | done | T1-04 | Reset token stateless gắn `password_hash`, TTL 30 phút; gửi qua cổng `services/email.py` |
+| T1-06 | Tenancy middleware + `require_role` + repository pattern | P1 | done | T1-03 | `db/deps.py`: `get_db`, `get_principal`, `get_tenant_db`, `require_role`; RLS `SET LOCAL` |
+| T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | done | T1-06 | `core/rate_limit.py` (in-process) + `services/usage.py`: 10.000 unit YouTube/ngày, 60 lượt/ngày |
+| T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | done | T1-02 | `services/jobs.py` + `app/worker.py`: SKIP LOCKED, backoff luỹ thừa, `--once` để test |
+| T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | done | T1-01 | `docker-compose.yml`, `backend/Dockerfile`, CI ruff + pytest + docs; image và container đã chạy thật |
+| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | done | T1-03, T1-04 | 67 test xanh trên PostgreSQL thật: 12 cách ly tenant, 5 RLS trực tiếp, 3 migration/ORM, 7 RBAC, 10 gia cố bảo mật |
+| T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | done | T1-06 | `POST /auth/invitations/accept` + `services/tenancy.py`; hash một lần, TTL 7 ngày |
+| T1-12 | Least privilege DB cho `users`/`tenants`: RLS theo hàng + 5 hàm `SECURITY DEFINER` | P1 | done | T1-03 | `0003_least_privilege.py`: 6 policy, thu hồi `DELETE`, `app_current_user_id()/app_current_tenant_id()`, hàm `auth_user_by_email`, `auth_tenant_slug_exists`, `tenant_member_directory`, `my_workspaces`, `worker_tenant_ids_with_jobs`; `db/functions.py` |
+| T1-13 | Kiểm tra trạng thái tài khoản trên **mọi** request (locked/suspended, kể cả token còn hạn) | P1 | done | T1-06 | `db/deps.py`: `ACCOUNT_DISABLED` 403, `ACCOUNT_LOCKED` 423; refresh cũng bị chặn |
+| T1-14 | An toàn migration: không DROP ROLE/xoá dữ liệu, test tĩnh + roundtrip trước khi áp dụng | P1 | done | T1-03 | `tests/integration/test_migration_safety.py`: chặn `DROP ROLE/DATABASE/SCHEMA`, `TRUNCATE TABLE`, `DELETE FROM`, `DROP TABLE` trong downgrade, kiểm tra single head |
+| T1-15 | CI security gate: bandit, pip-audit, gitleaks | P1 | done | T1-09 | Job `Security (bandit + pip-audit)` và `Secret scan (gitleaks)`; nâng `cryptography>=50,<51` để vá 4 CVE; bandit 0 phát hiện |
+| T1-16 | Rate limit Redis cho nhiều instance + fallback in-process có cảnh báo | P1 | done | T1-07 | `core/rate_limit.py`: `RedisRateLimiter` (INCR/EXPIRE), `RATE_LIMIT_FAIL_CLOSED`, test 2 instance chia sẻ bộ đếm; CI chạy Redis 7 service |
+| T1-17 | Cô lập `password_hash`: bỏ khỏi kết quả `user_by_email`, thêm `auth_credentials_by_email`/`auth_password_hash_by_id`, cột `deferred` ở ORM | P1 | done | T1-15 | Chỉ `app_auth` EXECUTE; `app_rw` không có quyền cột; `test_role_privileges` + `test_api_never_returns_password_hash` |
+| T1-18 | RLS không tin GUC: policy đòi `tenant_id IN app_authorized_tenant_ids()`, `memberships` tách 4 policy, worker là role riêng | P1 | done | T1-17 | `test_tenant_context_tamper.py` (9 test) mô phỏng SQL injection đổi `app.tenant_id`/`app.user_id` |
+| T1-19 | Tách role DB: `app_auth`, `app_worker`, `app_migrator`, `app_definer` + chuyển ownership schema | P1 | done | T1-18 | `0004_security_roles`; ma trận quyền ở `SECURITY_PLAN.md` §5.1 |
+| T1-20 | mypy chạy trong CI (40 file, 0 lỗi) | P1 | done | T1-01 | `[tool.mypy]` trong `pyproject.toml`, bước "Type check" trong job backend |
+| T1-21 | Kiểm chứng role migration: `app_migrator` chạy được DDL nhưng vẫn bị RLS | P1 | done | T1-19 | `test_app_migrator_can_run_ddl_for_future_migrations`, `test_app_migrator_is_still_subject_to_rls` — **lưu ý:** test này là dương tính giả trước `0005` (xem T1-26) |
+| T1-22 | Ghi mô hình đe doạ SQL injection + rủi ro còn lại (mạo danh `app.user_id`) | P1 | done | T1-18 | `SECURITY_PLAN.md` §5.2, §5.3 |
+| T1-23 | Sửa healthcheck worker trong Docker (image kiểm tra cổng 8000 nên worker luôn unhealthy) | P1 | done | T1-19 | Compose override kiểm tra `/proc/1/cmdline`; `docker compose ps` → worker `healthy` |
+| T1-24 | Audit F-1: cô lập credential theo service, bỏ `env_file: .env` ở `api`/`worker`, `MIGRATION_DATABASE_URL` rỗng ở runtime | P1 | done | T1-23 | `docker compose exec api env` chỉ có `app_rw`/`app_auth`; `tests/unit/test_compose_secrets.py`; guard production trong `Settings.validate_for_startup()` |
+| T1-25 | Audit F-2: `FORCE ROW LEVEL SECURITY` cho 18/18 bảng tenant + thu hồi `CREATE` trên `public`/database | P1 | done | T1-19 | `0005_force_rls`; đo lại `app_migrator` thấy `channels=0`; `test_all_tenant_tables_force_rls` |
+| T1-26 | Audit F-3: sửa test dương tính giả `test_app_migrator_is_still_subject_to_rls` (seed dữ liệu thật) | P1 | done | T1-25 | Test đỏ khi `alembic downgrade 0004`, xanh ở `0005` |
+| T1-27 | Audit F-4: alembic fail-closed, chỉ dùng `MIGRATION_DATABASE_URL` | P1 | done | T1-19 | `backend/migrations/env.py`; `alembic` không có biến → `RuntimeError` rõ ràng |
+| T1-28 | Audit F-5: `verify_runtime_role()` chặn role `rolsuper`/`rolbypassrls`/`rolcreaterole`, log `db_role` | P1 | done | T1-24 | `tests/integration/test_runtime_role_guard.py` (3 test) |
+| T1-29 | Audit: 28 test SQL injection + giả mạo tenant context qua API thật | P1 | done | T1-18 | `tests/isolation/test_sql_injection.py`: không 5xx, không lộ dữ liệu, token `tid` tenant lạ → 403 `MEMBERSHIP_INACTIVE` |
+| T1-30 | Audit: kiểm chứng migration trên DB trắng, DB đang ở `0004`, và vòng `downgrade`/`upgrade` | P1 | done | T1-25 | DB trắng `0001→0005`; DB có dữ liệu giữ nguyên 2 tenant/2 user/2 channel; `forced` 2 → 18 → 2 → 18 |
+| T1-31 | Audit vòng 2 F-9: danh tính do server ký HMAC, không tin `app.user_id` từ phía gọi | P1 | done | T1-29 | `0006_identity_signing`; `app/core/identity.py`; `app_identity_verified_context()`; `tests/isolation/test_identity_forgery.py` (17 test) |
+| T1-32 | Audit vòng 2 F-10: bỏ nhánh policy `current_user='app_worker'`, worker chỉ trong tenant đã ký | P1 | done | T1-31 | `0006` xoá nhánh bypass; `app.worker_sig` + `session_user='app_worker'`; `tests/isolation/test_worker_scope.py` (12 test) |
+| T1-33 | Audit vòng 2 F-11: hàm definer dùng danh tính đã ký, thu hồi EXECUTE hàm PII khỏi worker | P1 | done | T1-31 | `tenant_member_directory()`, `my_workspaces()`; test danh bạ + `test_worker_cannot_call_pii_functions` |
+| T1-34 | Audit vòng 2 F-12: ghim thuộc tính role và cắt membership chéo giữa các role ứng dụng | P1 | done | T1-31 | `ALTER ROLE ... NOSUPERUSER NOBYPASSRLS NOCREATEROLE`; `REVOKE app_definer`; `tests/isolation/test_migrator_control.py` (10 test) |
+| T1-35 | Audit vòng 2 F-13: khoá ký bắt buộc ở production + test đối chiếu khoá DB với tiến trình | P1 | done | T1-31 | `RLS_SIGNING_KEY`/`RLS_CONTEXT_TTL_SECONDS`; `test_signing_key_matches_database_secret`; `tests/unit/test_config.py` |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -89,11 +113,29 @@
 | 2026-12-18 | P0 | Khởi tạo tài liệu kiến trúc, schema, API, bảo mật, kế hoạch; tạo skeleton thư mục; script kiểm tra nhất quán chạy xanh |
 | 2026-12-18 | P0 | Rà soát toàn bộ: bổ sung bảng `refresh_tokens` (18 bảng), endpoint ANL-09/AUTH-11 (48 endpoint), sửa audit_logs FK, chuẩn hoá cách ly 3 lớp, thêm `TRUSTED_PROXY` |
 | 2026-12-18 | P0 | Chủ dự án xác nhận hoàn thành Phase 0 |
-| - | P1 | Chưa bắt đầu, đang chờ xác nhận |
+| 2026-12-18 | P1 | Chủ dự án xác nhận Phase 0 + chốt Q1–Q6 (kèm 3 yêu cầu: Storage Adapter, kiến trúc email sẵn sàng, giữ kế hoạch Google OAuth) |
+| 2026-12-18 | P1 | Dựng backend FastAPI + 18 bảng ORM + 2 migration (schema, RLS) chạy thật trên PostgreSQL 16 |
+| 2026-12-18 | P1 | Auth đầy đủ (register/login/refresh rotation/logout/reset), tenancy + RBAC, lời mời, quota, rate limit, worker job |
+| 2026-12-18 | P1 | Sửa 2 lỗi phát hiện qua test: `INSERT ... RETURNING` trên `audit_logs` toàn cục bị policy SELECT chặn; bộ đếm sai mật khẩu bị rollback khi raise |
+| 2026-12-18 | P1 | Docker image build + chạy container thật: `/health` và `/health/ready` trả `migrations: 0002` |
+| 2026-12-18 | P1 | Rà soát PR #1: 4 lỗi thật được sửa (RLS context sai thứ tự, tenant suspended, downgrade DROP ROLE, thiếu log 5xx) + 20 test mới |
+| 2026-12-18 | P1 | Least privilege `users`/`tenants`: RLS theo hàng + 5 hàm `SECURITY DEFINER`, worker không quét toàn bộ tenant |
+| 2026-12-18 | P1 | Kiểm tra trạng thái tài khoản mọi request; 9 test quyền DB, 8 test an toàn migration, 5 test khoá tài khoản |
+| 2026-12-18 | P1 | CI security gate: bandit + pip-audit + gitleaks; nâng cryptography 50.0.2 vá 4 CVE |
+| 2026-12-18 | P1 | Rate limit Redis cho nhiều instance + fallback in-process; test 2 instance chia sẻ bộ đếm |
 
-## 4. Câu hỏi mở cần quyết định trước Phase 1
+## 4. Câu hỏi mở — ĐÃ CHỐT (2026-12-18)
 
-| # | Câu hỏi | Đề xuất mặc định |
+Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm 3 yêu cầu bổ sung:
+
+1. **Storage**: Phase 1 dùng local storage nhưng phải có **Storage Adapter** để chuyển sang Cloud Storage — đã hiện thực
+   ở `backend/app/services/storage.py` (`LocalStorageBackend`, `S3StorageBackend`, `get_storage`, `tenant_key`).
+2. **SMTP**: không cần ở Phase 1, nhưng kiến trúc phải sẵn sàng — đã có cổng `EmailSender` + registry backend,
+   hiện dùng `ConsoleEmailSender`.
+3. **Google login**: có thể lùi sang P6/P7 nhưng **không được xoá** kế hoạch Google OAuth để kết nối kênh YouTube
+   (cần cho YouTube Analytics) — kế hoạch P1/P2 giữ nguyên (`GOOGLE_OAUTH_*`, `integrations/google_oauth.py`).
+
+| # | Câu hỏi | Quyết định |
 |---|---|---|
 | Q1 | Triển khai thử trên VPS riêng hay chỉ Docker Compose local? | Docker Compose local trước, VPS ở P7 |
 | Q2 | Có cần xác thực email thật (SMTP) ở Phase 1 không? | Không bắt buộc: log link ra console ở dev, cấu hình SMTP ở P7 |
@@ -107,3 +149,129 @@
 - Mỗi PR phải cập nhật đúng một dòng task tương ứng (hoặc thêm task mới).
 - Task bị chặn phải ghi lý do vào cột `Ghi chú` và đổi status thành `blocked`.
 - Không đánh `done` khi CI đỏ hoặc tài liệu chưa cập nhật.
+
+## 6. Exit gate P1 — kết quả kiểm chứng (2026-12-18)
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1700 kiểm tra xanh |
+| Lint | `ruff check backend tests` | ✅ 0 lỗi |
+| Format | `ruff format --check backend tests` | ✅ 63 file đã chuẩn |
+| Test | `python -m pytest` | ✅ 95 passed + 2 skipped (không có Redis); **97 passed** khi có `TEST_REDIS_URL` (unit 22, integration 54, isolation 21) |
+| Quyền DB | `tests/isolation/test_db_privileges.py` | ✅ 9/9: `users`/`tenants` vô hình khi thiếu context, không đọc chéo, không `DELETE`, definer pin `search_path` |
+| Tài khoản bị khoá | `test_auth_hardening.py` (5 test mới) | ✅ token còn hạn vẫn bị chặn: `403 ACCOUNT_DISABLED`, `423 ACCOUNT_LOCKED`, refresh bị chặn |
+| An toàn migration | `tests/integration/test_migration_safety.py` | ✅ 8/8 (không DROP ROLE, không xoá dữ liệu, single head) |
+| Bảo mật phụ thuộc | `bandit -r backend/app -ll` / `pip-audit -r backend/requirements.txt` | ✅ bandit 0 phát hiện; pip-audit 0 CVE (sau khi nâng `cryptography` 50.0.2) |
+| Quét secret | `gitleaks detect` (Docker, 6 commit) | ✅ no leaks found |
+| Migration đảo ngược | test `upgrade head → downgrade base → upgrade head` trên DB riêng | ✅ 18 bảng/22 policy tái tạo đúng |
+| Drift ORM ↔ DB | test so khớp cột + 12 enum với `information_schema`/`pg_enum` | ✅ không lệch |
+| RBAC | test ma trận role viewer/analyst/admin/owner | ✅ 403 đúng chỗ, TOKEN_STALE khi đổi role |
+| Gia cố bảo mật | test token hết hạn/không hợp lệ, cookie flags, audit, rate limit 429, tenant bị ngưng | ✅ 10/10 |
+| CI thật (vòng 1) | GitHub Actions run [50206976273](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50206976273) | ✅ success — `67 passed`, lint + format + docs |
+| CI thật (vòng 2 — bảo mật) | run [50210492795](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50210492795) | ✅ 4/4 job success: Backend `97 passed in 21.42s` (Redis thật, không skip), Docs, Security (bandit + pip-audit), Secret scan (gitleaks) |
+| Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 22 policy RLS + 5 hàm definer |
+| Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0003`, đăng ký/đăng nhập qua container OK |
+
+## 7. Việc còn lại trước khi mở P2
+
+- **CI chỉ chạy trên `pull_request` và push vào `main`** (theo `on:` trong workflow). Push lên nhánh tính năng
+  không tạo run, và `workflow_dispatch` chỉ khả dụng khi workflow đã có trên nhánh mặc định — đó là lý do
+  trước khi mở PR #1 thấy 0 run. Không kết luận "CI đỏ/xanh" từ việc không thấy run.
+- mypy đã bật trong CI (T1-20): `python -m mypy` → 0 lỗi trên 40 file.
+- Rủi ro còn lại đã ghi nhận: SQL injection đủ mạnh để `SET app.user_id` có thể mạo danh một user (không đọc được hash,
+  không sang tenant khác). Hướng xử lý triệt để: role DB theo tenant + `SET ROLE` (`SECURITY_PLAN.md` §5.3).
+- Migration đầu tiên trên database trắng cần role owner (tạo schema); từ `0004` object thuộc `app_migrator`.
+- Rate limit: Redis đã hiện thực (`REDIS_URL`); nếu chạy nhiều instance mà **không** đặt `REDIS_URL` thì bộ đếm
+  tách rời từng tiến trình — giới hạn này được log cảnh báo và ghi trong `SECURITY_PLAN.md` §11.
+- Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.
+- Các endpoint còn lại trong 48 (analysis, agents, reports) thuộc P3/P5.
+- Chưa có `.env` thật trên máy; dùng `.env.example` + `MIGRATION_DATABASE_URL` khi chạy local.
+
+## 8. Audit bảo mật PR #1 — kết quả chạy lại toàn bộ (2026-12-18)
+
+Bảng ở mục 6 ghi nhận các vòng kiểm chứng trước. Sau vòng audit này, số liệu hiện hành:
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1793 kiểm tra xanh |
+| Lint | `ruff check backend tests` | ✅ All checks passed |
+| Format | `ruff format --check backend tests` | ✅ 68 file đã chuẩn |
+| Type check | `python -m mypy` | ✅ 0 lỗi / 40 file |
+| Test | `python -m pytest` | ✅ **159 passed, 2 skipped** (skip = test Redis khi không có `REDIS_URL`) |
+| Migration DB trắng | `alembic upgrade head` | ✅ `0001 → 0005`, 19 bảng, `forced=18` |
+| Migration DB đang có dữ liệu | `upgrade 0004` → seed → `upgrade head` → `downgrade 0004` → `upgrade head` | ✅ dữ liệu giữ nguyên; `forced` 2 → 18 → 2 → 18 |
+| Cô lập credential | `docker compose config --format json`, `docker compose exec api/worker env` | ✅ chỉ `migrate` có `MIGRATION_DATABASE_URL`/`APP_MIGRATOR_DB_PASSWORD` |
+| Docker build + chạy | `docker compose build` + `docker compose up -d` | ✅ api/worker/db `healthy`, `alembic_version=0005`, `/api/v1/health` 200, đăng ký/đăng nhập/`/me` OK |
+| Bandit | `bandit -r backend/app -ll` | ✅ 0 phát hiện (2 `#nosec B105` cho enum, đã giải thích) |
+| pip-audit | `pip-audit -r backend/requirements.txt` | ✅ 0 CVE |
+| CI | GitHub Actions run [50236751414](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50236751414) trên `683b84d` | ✅ 4/4 job success: Backend `161 passed in 37.86s`, Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks) |
+
+### 8.1 Lỗi phát hiện trong audit (chi tiết ở `SECURITY_PLAN.md` §17)
+
+| ID | Mức độ | Tóm tắt | Trạng thái |
+|---|---|---|---|
+| F-1 | Cao (trong container) | `env_file: .env` đưa DSN role owner + mật khẩu mọi role vào `api`/`worker` | ✅ đã sửa |
+| F-2 | Trung bình | 16/18 bảng tenant thiếu `FORCE RLS` → `app_migrator` đọc được dữ liệu mọi tenant | ✅ đã sửa (`0005`) |
+| F-3 | Trung bình | Test cô lập `app_migrator` là dương tính giả (assert trên bảng rỗng) | ✅ đã sửa |
+| F-4 | Thấp | `migrations/env.py` fallback sang `DATABASE_URL` của app | ✅ đã sửa |
+| F-5 | Thấp | Không kiểm tra role runtime (chạy nhầm `postgres` thì RLS bị bỏ qua) | ✅ đã sửa |
+| F-6 | Thông tin | Hàm policy không schema-qualified (đã chứng minh không khai thác được) | ✅ có test chống tái phát |
+| F-7 | Thông tin (chấp nhận) | `app_worker` đọc được dữ liệu mọi tenant theo thiết kế | ✅ đã sửa ở vòng 2 (F-10) |
+
+## 9. Audit bảo mật vòng 2 — identity context & worker (2026-12-18)
+
+Phạm vi: hai rủi ro phải xử lý **trước khi merge** PR #1, cộng kiểm soát role migration.
+Chi tiết bằng chứng: `SECURITY_PLAN.md` §18.
+
+| ID | Mức độ | Tóm tắt | Trạng thái |
+|---|---|---|---|
+| F-9 | **Cao** | Policy tin `app.user_id` → SQL injection mạo danh được user khác | ✅ đã sửa (`0006`, HMAC) |
+| F-10 | **Cao** | `app_worker` đọc/ghi được dữ liệu **mọi** tenant | ✅ đã sửa (`0006`, worker context theo tenant) |
+| F-11 | Trung bình | Hàm definer (`tenant_member_directory`, `my_workspaces`) dùng danh tính chưa xác minh; nhánh worker là code chết | ✅ đã sửa |
+| F-12 | Trung bình | Thuộc tính role/membership chéo chưa ghim, không có test phát hiện | ✅ đã sửa + 10 test |
+| F-13 | Thấp | Không phát hiện lệch khoá ký giữa API và database | ✅ đã sửa (guard + test đối chiếu) |
+| F-14 | Thông tin (chấp nhận) | `0006` cần credential migration mạnh (superuser/`app_definer`) | ⚠️ chấp nhận, đã cô lập ở service `migrate` |
+
+Kết quả chạy lại toàn bộ sau vòng 2:
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ tất cả kiểm tra xanh |
+| Lint / format / type | `ruff check backend tests`, `ruff format --check backend tests`, `python -m mypy` | ✅ 0 lỗi |
+| Test | `python -m pytest` | ✅ **232 passed, 2 skipped** (sau vòng xác minh cuối) |
+
+Xác minh bảo mật cuối (2026-12-18) — chi tiết và bảng PASS/FAIL: `SECURITY_VERIFICATION.md`.
+
+| Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|
+| 2 tenant × 2 user | `tests/isolation/test_final_verification.py` (31 test, credential thật của từng role) | ✅ PASS |
+| Đọc/sửa/xoá xuyên tenant (SQL) | `SELECT/UPDATE/DELETE` với context ký của A, mục tiêu tenant B | ✅ 0 dòng; `INSERT` bị `WITH CHECK` chặn |
+| API xuyên tenant | `PATCH/DELETE` member của B bằng token A; token `tid` = B | ✅ 404 / 403 `MEMBERSHIP_INACTIVE` |
+| Worker scope | `app_worker` không context / ký A / ký A khai B / hết hạn | ✅ 0 dòng ở mọi trường hợp; dữ liệu B còn nguyên |
+| Giả mạo chữ ký | 6 biến thể (thiếu, sai khoá, hết hạn, đổi tenant, đổi user, replay) | ✅ 0 dòng, không 500 |
+| Xoay khoá | Đổi `app_rls_secret` rồi thử chữ ký cũ/mới | ✅ cũ 0 dòng, mới 1 dòng |
+| Role & owner | thuộc tính role, `SET ROLE` 16 tổ hợp, `pg_auth_members`, chủ bảng, `BYPASSRLS` | ✅ không role ứng dụng nào có BYPASSRLS; 16/16 `SET ROLE` bị từ chối |
+| Migration | DB trống `0001→0006`; DB có dữ liệu `0005→0006` | ✅ 20 bảng, 19 FORCE RLS, 25 policy; dữ liệu giữ nguyên |
+| Secret | gitleaks `--log-opts=--all`, grep pattern, log container, `ls -a /app` | ✅ 13 commit no leaks; 0 hit; image không có `.env` |
+| Build + CI | `docker compose build`, `/health/ready`, GitHub Actions run [50270963825](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50270963825) trên `4808c60` | ✅ 4/4 job xanh (`232 passed in 28.29s`), `migrations: 0006` |
+| Test cách ly mới | `pytest tests/isolation` | ✅ 80 test (thêm 39 test vòng 2) |
+| Migration | `alembic upgrade head` (DB trắng) + `downgrade 0005`/`upgrade head` (DB có dữ liệu) | ✅ `0001 → 0006`, dữ liệu giữ nguyên |
+| Bandit / pip-audit / gitleaks | CI job Security + Secret scan | ✅ 0 phát hiện |
+| CI | GitHub Actions run [50266303948](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50266303948) trên `812be83` | ✅ 4/4 job success: Backend `201 passed in 26.18s`, Docs consistency, Security, Secret scan |
+| Fail-closed | Truy vấn với khoá ký sai | ✅ `verified_user=NULL`, 0 dòng, không 500 |
+
+## 10. Vòng 3 — đóng R-3 + guard FORCE RLS (2026-12-18)
+
+Yêu cầu: xử lý toàn bộ rủi ro còn lại trước khi merge. Chi tiết: `SECURITY_PLAN.md` §20, `SECURITY_VERIFICATION.md` §14.
+
+| # | Việc | Trạng thái | Bằng chứng |
+|---|---|---|---|
+| 1 | `tenants_self_select/update` đòi membership (`0007`) | ✅ xong | 0 dòng khi context trỏ tenant B; luồng đăng ký/mời vẫn 200/201 |
+| 2 | Guard khởi động chống mất FORCE RLS | ✅ xong | `test_startup_guard_refuses_table_without_force_rls` |
+| 3 | Công cụ xoay khoá ký | ✅ xong | `tools/rotate_rls_key.py` chạy trên DB test |
+| 4 | Chặn tạo object trong `public` bằng role phục vụ | ✅ xong | `test_app_roles_cannot_create_objects_in_public_schema` (3/3 denied) |
+| 5 | 6 test mới (37 test trong file xác minh) | ✅ xong | 37/37 PASS |
+| 6 | Toàn bộ suite | ✅ xong | **236 passed, 2 skipped** (238 test) |
+| 7 | Migration trống + nâng cấp + downgrade | ✅ xong | `0001→0007`; `0006→0007→0006→0007` giữ dữ liệu |
+| 8 | Stack thật + live verify | ✅ xong | `/health/ready` → `migrations: 0007`; live 12/12 PASS |
+| 9 | CI trên commit vòng 3 | ✅ xong | run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) `2df7df4`: 4/4 job xanh, `238 passed` |
