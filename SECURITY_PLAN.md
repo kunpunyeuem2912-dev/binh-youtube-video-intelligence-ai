@@ -545,8 +545,8 @@ Backup rỗng là **lỗi cấu hình**, không phải "storage trống": `backu
 Regenerate sau khi đổi phụ thuộc:
 
 ```bash
-uv pip compile backend/requirements.txt -o backend/requirements.lock --python-version 3.12
-uv pip compile backend/requirements-dev.txt -o backend/requirements-dev.lock --python-version 3.12
+uv pip compile backend/requirements.txt --python-version 3.12 --no-header -o backend/requirements.lock
+uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header -o backend/requirements-dev.lock
 ```
 
 ### 21.5 Rủi ro còn lại của Phase 5
