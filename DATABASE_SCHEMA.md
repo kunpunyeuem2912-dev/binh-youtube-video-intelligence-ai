@@ -406,26 +406,38 @@ Bất biến: mỗi lần refresh tạo bản ghi mới và set `used_at` cho b�
 
 ## 5. Row-Level Security
 
-Áp dụng cho **16 bảng** có `tenant_id` (tất cả trừ `tenants` và `users`) ở migration `0002`, và bổ sung 2 bảng toàn cục
-`users`/`tenants` ở migration `0003` — tổng **18 bảng** được bật RLS với **22 policy**
-(16 `tenant_isolation` + 3 policy tự thân trên `users` + 3 policy tự thân trên `tenants`).
+Áp dụng cho **16 bảng** có `tenant_id` (tất cả trừ `tenants` và `users`) ở migration `0002`, bổ sung 2 bảng toàn cục
+`users`/`tenants` ở migration `0003`, và siết lại toàn bộ ở migration `0004` — tổng **18 bảng** được bật RLS với
+**25 policy**: 15 `tenant_isolation` + 4 policy tách theo lệnh trên `memberships` (`memberships_select`,
+`memberships_insert`, `memberships_update`, `memberships_delete`) + 3 policy tự thân trên `users` + 3 trên `tenants`.
 
 ```sql
--- Chạy một lần trong migration 0002_rls
+-- migration 0002_rls: bật RLS
 ALTER TABLE analyses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE analyses FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY tenant_isolation ON analyses
-  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
-  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+-- migration 0004: policy không tin GUC, đòi membership thật
+CREATE POLICY tenant_isolation ON analyses FOR ALL
+  USING (
+    tenant_id = app_current_tenant_id()
+    AND tenant_id IN (SELECT app_authorized_tenant_ids())
+  )
+  WITH CHECK (
+    tenant_id = app_current_tenant_id()
+    AND tenant_id IN (SELECT app_authorized_tenant_ids())
+  );
 ```
 
 Quy tắc vận hành:
 
-- Role ứng dụng `app_rw` **không** có `BYPASSRLS`. Role migration `app_migrator` có quyền DDL và chạy ngoài request.
+- `app_rw`/`app_auth`/`app_worker` **không** có `BYPASSRLS`. `app_migrator` sở hữu schema (DDL) nhưng vẫn bị RLS chặn;
+  chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
 - Mỗi request: `SET LOCAL app.tenant_id = '<uuid>'` trong transaction (SQLAlchemy event hook khi mở session).
 - Job worker set `app.tenant_id` theo `background_jobs.tenant_id`.
 - Nếu `app.tenant_id` rỗng → policy trả 0 dòng (fail-closed).
+- Đặt `app.tenant_id` sang tenant khác (SQL injection) vẫn **0 dòng**, vì `app_authorized_tenant_ids()` đọc membership thật
+  của `app.user_id`; ghi sang tenant khác → vi phạm `WITH CHECK`.
+- Worker (`current_user = 'app_worker'`) là role dịch vụ riêng, xử lý job theo từng tenant đã claim.
 - Test bắt buộc: tenant A không đọc được 1 dòng nào của tenant B trên cả 16 bảng.
 - `audit_logs` có policy riêng: `app_rw` chỉ thấy dòng cùng tenant; dòng `tenant_id IS NULL` chỉ đọc được bằng role `app_auditor` (dùng cho SYS-04).
 
@@ -496,16 +508,19 @@ không có đường đọc hàng loạt.
 | `0001_initial` | Extensions (`pgcrypto`, `citext`), 18 bảng, enum, index, trigger `updated_at` |
 | `0002_rls` | Bật RLS + policy cho 16 bảng, tạo role `app_rw` và `app_auditor` |
 | `0003_least_privilege` | RLS theo hàng cho `users`/`tenants`, 6 policy, thu hồi `DELETE`, 5 hàm `SECURITY DEFINER` |
-| `0004_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0004_security_roles` | Tách role `app_auth`/`app_worker`/`app_migrator`/`app_definer`, chuyển ownership schema, policy theo membership, cô lập cột `password_hash` |
+| `0005_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
 Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (không hardcode).
 
 ## 9. Ghi chú triển khai Phase 1 (đã chạy thật trên PostgreSQL 16)
 
-- **Migration đã áp dụng**: `0001_initial_schema` (18 bảng, 12 enum, extension `citext` + `pgcrypto`) và `0002_rls`
-  (role `app_rw`/`app_auditor`, 16 policy `tenant_isolation`, trigger `set_updated_at`).
-- **Role ứng dụng**: `app_rw` chỉ có `SELECT/INSERT/UPDATE/DELETE` trên bảng nghiệp vụ, **không** có DDL,
-  và bị `REVOKE DELETE` trên `audit_logs`. Migration chạy bằng role riêng qua `MIGRATION_DATABASE_URL`.
+- **Migration đã áp dụng**: `0001_initial_schema` (18 bảng, 12 enum, extension `citext` + `pgcrypto`), `0002_rls`,
+  `0003_least_privilege` và `0004_security_roles` (25 policy, 5 role, cột `password_hash` bị cô lập).
+- **Role**: `app_rw` (API), `app_auth` (xác thực, được EXECUTE hàm hash), `app_worker` (job, không chạm `users`/`tenants`),
+  `app_migrator` (chủ schema), `app_definer` (`NOLOGIN BYPASSRLS`, chủ hàm definer), `app_auditor` (đọc kiểm toán).
+  `app_rw` bị `REVOKE DELETE` trên `audit_logs`, `users`, `tenants`. Migration đầu tiên chạy bằng role owner của database
+  (cần quyền tạo schema); từ `0004` mọi object thuộc `app_migrator`.
 - **Biến phiên RLS**: `app.tenant_id`, `app.user_id`, `app.invitation_token`, `app.refresh_token` — đặt bằng
   `set_config(..., true)` trong transaction (`SET LOCAL`), nên không rò rỉ giữa các request dùng lại connection.
 - **Policy đặc biệt**: `memberships`/`refresh_tokens` cho phép đọc theo `app.user_id` (chọn workspace khi đăng nhập,

@@ -45,7 +45,7 @@ async def record(
     return entry
 
 
-async def _sum(db: AsyncSession, tenant_id: uuid.UUID, kind: UsageKind, since) -> Decimal:
+async def _sum(db: AsyncSession, tenant_id: uuid.UUID, kind: UsageKind, since: datetime) -> Decimal:
     total = await db.scalar(
         select(func.coalesce(func.sum(UsageLedger.quantity), 0)).where(
             UsageLedger.tenant_id == tenant_id,

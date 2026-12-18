@@ -96,7 +96,7 @@ async def test_logout_revokes_session(client, register_user):
 
 
 async def test_password_reset_flow(client, register_user):
-    from app.db.session import session_scope
+    from app.db.session import ROLE_AUTH, session_scope
     from app.services import auth as auth_service
 
     await register_user("reset@example.com")
@@ -109,7 +109,7 @@ async def test_password_reset_flow(client, register_user):
             self.bodies.append(body)
 
     sender = CaptureSender()
-    async with session_scope() as db:
+    async with session_scope(role=ROLE_AUTH) as db:
         from app.core.config import get_settings
 
         await auth_service.request_password_reset(

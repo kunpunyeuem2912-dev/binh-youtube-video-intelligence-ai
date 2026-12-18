@@ -21,7 +21,6 @@ class UserLookup:
     full_name: str | None
     status: str
     is_email_verified: bool
-    password_hash: str | None
     failed_login_count: int
     locked_until: datetime | None
     last_login_at: datetime | None
@@ -49,7 +48,7 @@ async def user_by_email(db: AsyncSession, email: str) -> UserLookup | None:
             await db.execute(
                 text(
                     """
-                    SELECT id, email, full_name, status, is_email_verified, password_hash,
+                    SELECT id, email, full_name, status, is_email_verified,
                            failed_login_count, locked_until, last_login_at
                     FROM auth_user_by_email(:email)
                     """
@@ -68,11 +67,33 @@ async def user_by_email(db: AsyncSession, email: str) -> UserLookup | None:
         full_name=row["full_name"],
         status=row["status"],
         is_email_verified=row["is_email_verified"],
-        password_hash=row["password_hash"],
         failed_login_count=row["failed_login_count"],
         locked_until=row["locked_until"],
         last_login_at=row["last_login_at"],
     )
+
+
+async def credentials_by_email(db: AsyncSession, email: str) -> tuple[uuid.UUID, str] | None:
+    """Chỉ role `app_auth` được EXECUTE hàm này; trả về đúng một email cụ thể."""
+    row = (
+        (
+            await db.execute(
+                text("SELECT id, password_hash FROM auth_credentials_by_email(:email)"),
+                {"email": email},
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if row is None or not row["password_hash"]:
+        return None
+    return row["id"], row["password_hash"]
+
+
+async def password_hash_by_id(db: AsyncSession, user_id: uuid.UUID) -> str | None:
+    """Chỉ role `app_auth` được EXECUTE; dùng cho luồng đặt lại mật khẩu."""
+    value = await db.scalar(text("SELECT auth_password_hash_by_id(:user_id)"), {"user_id": str(user_id)})
+    return str(value) if value else None
 
 
 async def tenant_slug_exists(db: AsyncSession, slug: str) -> bool:

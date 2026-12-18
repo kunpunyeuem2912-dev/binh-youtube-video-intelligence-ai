@@ -54,16 +54,66 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
 - Bất biến: không thể xoá/hạ role `owner` cuối cùng của tenant (`409 LAST_OWNER`).
 - `platform_admin` là cờ riêng trong `users` (Phase 1 chỉ seed thủ công), không cấp qua API.
 
-## 5. Cách ly multi-tenant (3 lớp)
+## 5. Cách ly multi-tenant (5 lớp, không tin GUC)
 
 1. **Lớp token**: `tenant_id` của tài nguyên chỉ đến từ claim `tid`; không endpoint tài nguyên nào nhận `tenant_id` trong body/query (Pydantic `extra="forbid"`). Ngoại lệ duy nhất: `POST /auth/login` và `POST /auth/refresh` nhận `tenant_id` để **chọn** tenant, và luôn verify membership trước khi phát hành token.
 2. **Lớp ứng dụng**: mọi repository method bắt buộc tham số `tenant_id`; `TenantContext` được set bởi middleware, không đọc từ query param.
-3. **Lớp database**: RLS + `FORCE ROW LEVEL SECURITY`; `app.tenant_id` set bằng `SET LOCAL` trong transaction; thiếu biến → 0 dòng (fail-closed).
+3. **Lớp database — membership là nguồn sự thật**: policy không chỉ so `app.tenant_id` (biến phiên mà SQL injection có thể đổi)
+   mà còn đòi tenant đó nằm trong tập tenant mà `app.user_id` **thực sự là thành viên đang hoạt động**:
+   `tenant_id = app_current_tenant_id() AND tenant_id IN (SELECT app_authorized_tenant_ids())`.
+   Vì vậy đặt `app.tenant_id` sang tenant khác → **0 dòng**; ghi vào tenant khác → vi phạm `WITH CHECK`.
+   Worker là role dịch vụ riêng (`app_worker`) nên policy có nhánh `current_user = 'app_worker'` (xem mục 5.2).
 4. **Lớp database cho bảng toàn cục** (`users`, `tenants` — không có `tenant_id`): migration `0003` bật RLS theo hàng.
    Mỗi phiên chỉ thấy chính user của mình (`app.user_id`) và tenant hiện tại (`app.tenant_id`); `app_rw` **không có** quyền
-   `DELETE` trên hai bảng này. Nhu cầu tra cứu toàn cục đi qua 5 hàm `SECURITY DEFINER` (đã pin `search_path`), chỉ trả
-   đúng cột cần dùng: `auth_user_by_email`, `auth_tenant_slug_exists`, `tenant_member_directory`, `my_workspaces`,
-   `worker_tenant_ids_with_jobs`. Nhờ vậy một lỗ hổng SQL injection không đọc được danh sách người dùng/tenant toàn hệ thống.
+   `DELETE` trên hai bảng này. Nhu cầu tra cứu toàn cục đi qua các hàm `SECURITY DEFINER` (đã pin `search_path`).
+5. **Lớp cột — password hash**: không role ứng dụng nào có quyền `SELECT` cột `users.password_hash`
+   (`app_rw`, `app_auth` chỉ được `SELECT` 12 cột an toàn). Hash chỉ lấy được qua
+   `auth_credentials_by_email(citext)` / `auth_password_hash_by_id(uuid)` — hai hàm này **chỉ** `app_auth` được EXECUTE,
+   trả đúng một email/id cụ thể, không có đường đọc hàng loạt. Model ORM để `password_hash` ở dạng `deferred`
+   nên `SELECT` thường không kéo cột này.
+
+### 5.1 Ma trận quyền theo role (migration `0004`)
+
+| Role | Đăng nhập | Dùng ở đâu | Quyền chính | Không được phép |
+|---|---|---|---|---|
+| `app_rw` | có | API thường (`get_db`, `TenantDb`) | CRUD 15 bảng tenant (qua RLS), `SELECT` cột an toàn của `users`, `SELECT`/`UPDATE` giới hạn cột `tenants`, `SELECT alembic_version` | đọc `password_hash`, `DELETE users/tenants`, EXECUTE hàm hash, `users` INSERT/UPDATE |
+| `app_auth` | có | chỉ 6 endpoint xác thực (`get_auth_db`) | như `app_rw` + `INSERT/UPDATE users` (gồm `password_hash`) + `INSERT tenants` + EXECUTE 2 hàm hash | đọc `password_hash` bằng `SELECT`, `DELETE`, DDL |
+| `app_worker` | có | `python -m app.worker` | CRUD bảng tenant (nhánh `current_user='app_worker'`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc/ghi `users`, `tenants`, EXECUTE hàm hash |
+| `app_migrator` | có | Alembic | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`; vẫn bị RLS chặn khi đọc dữ liệu tenant nếu không có context |
+| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
+| `app_auditor` | không | kiểm toán nội bộ | `BYPASSRLS` chỉ đọc | không đăng nhập |
+
+Vì `app_definer` không đăng nhập được, quyền `BYPASSRLS` chỉ dùng được **qua đúng những hàm đã liệt kê**, không mở đường đọc toàn bộ dữ liệu.
+
+### 5.2 Mô hình đe doạ: SQL injection đổi được GUC thì làm được gì?
+
+Giả định xấu nhất: kẻ tấn công chèn được `SET app.tenant_id` / `SET app.user_id` trong một transaction của `app_rw`.
+
+| Kịch bản | Kết quả | Cơ chế chặn |
+|---|---|---|
+| Đổi `app.tenant_id` sang tenant B để đọc dữ liệu | **0 dòng** | `tenant_id IN (SELECT app_authorized_tenant_ids())` — B không nằm trong membership của user hiện tại |
+| Đổi `app.tenant_id` sang B để INSERT | **lỗi RLS** | `WITH CHECK` cùng điều kiện membership |
+| UPDATE/DELETE dữ liệu tenant B | **0 dòng bị ảnh hưởng** | `USING` lọc theo membership |
+| Chuyển dòng của A sang tenant B (`SET tenant_id = B`) | **lỗi RLS** | `WITH CHECK` kiểm tra tenant đích |
+| Tự thêm mình vào tenant B (`INSERT memberships`) | **lỗi RLS** | cần `app_is_tenant_admin(B)` (đọc membership thật) hoặc lời mời hợp lệ; tenant đã có thành viên nên nhánh "tenant rỗng" không mở |
+| Tự nâng role của mình trong tenant B | **0 dòng** | `USING` của `memberships_update` đòi quyền admin thật |
+| Đọc danh bạ thành viên tenant B qua `tenant_member_directory()` | **rỗng** | hàm definer tự kiểm tra `app_authorized_tenant_ids()` |
+| Đọc `users.password_hash` | **permission denied** | không có quyền cột; hàm hash chỉ `app_auth` EXECUTE |
+| Đọc `users`/`tenants` toàn hệ thống | **0 dòng** | policy tự thân theo `app.user_id`/`app.tenant_id` |
+| Mạo danh user khác bằng `SET app.user_id` | **đọc/ghi được dữ liệu của user đó** | **RỦI RO CÒN LẠI** — xem mục 5.3 |
+
+### 5.3 Rủi ro còn lại: danh tính trong GUC
+
+RLS lấy `app.user_id` làm gốc tin cậy. Ứng dụng đặt giá trị này từ JWT đã verify, nhưng một lỗ hổng SQL injection
+đủ mạnh để `SET` biến phiên vẫn có thể mạo danh **một** user cụ thể (không đọc được hash, không sang được tenant mà
+user đó không thuộc về, không nâng được quyền admin ở tenant khác).
+
+Giảm thiểu đang áp dụng: chỉ dùng truy vấn tham số hoá (không nối chuỗi SQL), bandit + review trong CI, tách role để
+`app_rw` không có quyền nguy hiểm, audit log ghi mọi hành động quản trị.
+
+Hướng xử lý triệt để (đề xuất cho production nhiều tenant lớn): cấp **role database theo từng tenant** và `SET ROLE`
+đầu mỗi transaction, hoặc dùng connection do pool ủy quyền theo user (pgbouncer + auth_query). Khi đó danh tính do
+database xác nhận, không còn phụ thuộc GUC.
 
 Test bắt buộc trong CI:
 
@@ -72,7 +122,14 @@ Test bắt buộc trong CI:
 - `test_rls_direct_sql`: kết nối bằng role `app_rw` không set `app.tenant_id` → `SELECT count(*) = 0`.
 - `test_id_enumeration`: 50 ID ngẫu nhiên → 100% `404`, không `403`.
 - `test_db_privileges.py`: `app_rw` không có context → 0 dòng ở `users`/`tenants`; chỉ thấy chính mình; không đọc được
-  tenant khác; không `DELETE`/`TRUNCATE`; không insert tenant lạ; 5 hàm definer pin `search_path`.
+  tenant khác; không `DELETE`/`TRUNCATE`; không insert tenant lạ; các hàm definer pin `search_path`.
+- `test_tenant_context_tamper.py` (9 test): giả mạo `app.tenant_id`/`app.user_id` như SQL injection → không đọc, không
+  ghi, không chuyển dòng, không tự thêm membership, không nâng role, không lộ danh bạ (bảng ở mục 5.2).
+- `test_role_privileges.py` (11 test): `app_rw` không `SELECT password_hash`, không EXECUTE hàm hash, không `DELETE`
+  `users/tenants`; `app_auth` chỉ đọc hash theo đúng email; `app_worker` không chạm `users/tenants`; không role ứng dụng
+  nào là superuser/BYPASSRLS; `app_definer` là `NOLOGIN` + `BYPASSRLS`; `app_migrator` chạy được DDL nhưng vẫn bị RLS.
+- `test_api_never_returns_password_hash`: register/login/me/members không chứa `password_hash` hay `argon2`, trong khi DB
+  vẫn lưu hash argon2 thật.
 - `test_locked_account_blocks_valid_token`: access token còn hạn nhưng user `locked` → `403 ACCOUNT_DISABLED`;
   `locked_until` trong tương lai → `423 ACCOUNT_LOCKED`; refresh token cũng bị chặn.
 
@@ -102,7 +159,12 @@ Quy tắc:
 | LOG_LEVEL | Mức log | no |
 | DATABASE_URL | Chuỗi kết nối PostgreSQL của role ứng dụng `app_rw` (không có quyền DDL) | yes |
 | MIGRATION_DATABASE_URL | Chuỗi kết nối role có quyền DDL, chỉ dùng khi chạy Alembic | yes |
-| APP_DB_PASSWORD | Mật khẩu cho role `app_rw` do migration 0002 tạo/cập nhật | yes |
+| APP_DB_PASSWORD | Mật khẩu cho role `app_rw` do migration tạo/cập nhật | yes |
+| AUTH_DATABASE_URL | Chuỗi kết nối role `app_auth` — chỉ endpoint xác thực, được EXECUTE hàm đọc hash | yes |
+| WORKER_DATABASE_URL | Chuỗi kết nối role `app_worker` — worker job, không có quyền trên `users`/`tenants` | yes |
+| APP_AUTH_DB_PASSWORD | Mật khẩu role `app_auth` do migration 0004 tạo/cập nhật | yes |
+| APP_WORKER_DB_PASSWORD | Mật khẩu role `app_worker` do migration 0004 tạo/cập nhật | yes |
+| APP_MIGRATOR_DB_PASSWORD | Mật khẩu role `app_migrator` (chủ sở hữu schema sau 0004) | yes |
 | DB_POOL_SIZE | Số kết nối trong pool | no |
 | DB_ECHO | Bật log SQL (chỉ dev) | no |
 | GOOGLE_OAUTH_CLIENT_ID | Client ID Google OAuth | no |

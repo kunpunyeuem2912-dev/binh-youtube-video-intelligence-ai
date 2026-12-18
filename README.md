@@ -17,7 +17,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [API_SPECIFICATION.md](API_SPECIFICATION.md) | 48 endpoint, xác thực, phân quyền, định dạng lỗi, SSE |
 | [SECURITY_PLAN.md](SECURITY_PLAN.md) | Mô hình mối đe doạ, mã hoá token OAuth, quản lý secret, runbook sự cố |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
-| [TASK_TRACKER.md](TASK_TRACKER.md) | 65 task, trạng thái, câu hỏi mở cần quyết định |
+| [TASK_TRACKER.md](TASK_TRACKER.md) | 72 task, trạng thái, câu hỏi mở cần quyết định |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |
 
 ## Cấu trúc repository
@@ -103,14 +103,28 @@ cd frontend && npm install && npm run dev   # http://localhost:5173
 ## Kiểm thử và chất lượng mã
 
 ```bash
-python -m pytest                      # 95 test + 2 test Redis (cần PostgreSQL 16; đặt TEST_REDIS_URL để chạy đủ 97)
+python -m pytest                      # 119 test (cần PostgreSQL 16; không có Redis thì 2 test Redis bị skip → 117)
 ruff check backend tests              # lint
 ruff format --check backend tests     # format
+python -m mypy                        # type check (40 file, 0 lỗi)
 python3 tools/check_docs_consistency.py
 ```
 
 Test dùng PostgreSQL thật (không mock DB): tạo database `byvia_test`, chạy migration, rồi kiểm tra cách ly tenant
 ở cả tầng API và tầng RLS. Biến `TEST_DB_*` cho phép trỏ tới server khác (CI dùng đúng cơ chế này).
+
+Bộ test bảo mật chạy bằng **đúng role database** của từng thành phần, không dùng superuser để kiểm chứng quyền:
+
+| File | Chứng minh |
+|---|---|
+| `tests/isolation/test_rls.py` | RLS chặn đọc/ghi chéo tenant; `app.tenant_id` một mình không đủ |
+| `tests/isolation/test_tenant_context_tamper.py` | Giả mạo `app.tenant_id`/`app.user_id` (mô phỏng SQL injection) không đọc, không ghi, không tự thêm membership, không nâng role |
+| `tests/isolation/test_role_privileges.py` | `app_rw` không đọc được `password_hash`, không `DELETE` `users/tenants`; `app_auth` chỉ đọc hash theo đúng email; `app_worker` không chạm bảng danh tính; không role nào là superuser/BYPASSRLS |
+| `tests/isolation/test_db_privileges.py` | Quyền bảng/cột/hàm đúng thiết kế least-privilege |
+| `tests/integration/test_auth_hardening.py` | Không endpoint nào trả hash; token, cookie, audit, rate limit |
+
+Ba URL kết nối theo role: `DATABASE_URL` (`app_rw`), `AUTH_DATABASE_URL` (`app_auth`), `WORKER_DATABASE_URL` (`app_worker`).
+Chi tiết ma trận quyền: `SECURITY_PLAN.md` §5.1.
 
 ## API đã có (Phase 1)
 

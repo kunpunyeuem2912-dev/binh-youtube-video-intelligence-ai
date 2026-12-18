@@ -139,7 +139,16 @@ async def test_lookup_functions_are_narrow():
 
         await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
         directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
+        assert directory == []  # chỉ có tenant context, chưa có danh tính
+
+        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
+        directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
         assert directory == ["user-a@example.com"]
+
+        # giả mạo tenant B (không phải thành viên) → không lộ danh bạ
+        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_B)})
+        directory = (await conn.execute(text("SELECT email FROM tenant_member_directory()"))).scalars().all()
+        assert directory == []
 
         await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
         workspaces = (await conn.execute(text("SELECT name FROM my_workspaces()"))).scalars().all()

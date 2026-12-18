@@ -19,14 +19,29 @@ DB_PORT = os.environ.get("TEST_DB_PORT", "5432")
 ADMIN_USER = os.environ.get("TEST_DB_ADMIN_USER", "postgres")
 ADMIN_PASSWORD = os.environ.get("TEST_DB_ADMIN_PASSWORD", "byvia")
 APP_DB_PASSWORD = os.environ.get("TEST_APP_DB_PASSWORD", "app_rw_dev_password")
+AUTH_DB_PASSWORD = os.environ.get("TEST_AUTH_DB_PASSWORD", "app_auth_dev_password")
+WORKER_DB_PASSWORD = os.environ.get("TEST_WORKER_DB_PASSWORD", "app_worker_dev_password")
+MIGRATOR_DB_PASSWORD = os.environ.get("TEST_MIGRATOR_DB_PASSWORD", "app_migrator_dev_password")
 ADMIN_DSN = f"postgresql://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/postgres"
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ["DATABASE_URL"] = f"postgresql+asyncpg://app_rw:{APP_DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+os.environ["AUTH_DATABASE_URL"] = (
+    f"postgresql+asyncpg://app_auth:{AUTH_DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+)
+os.environ["WORKER_DATABASE_URL"] = (
+    f"postgresql+asyncpg://app_worker:{WORKER_DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+)
+os.environ["MIGRATOR_DATABASE_URL"] = (
+    f"postgresql+asyncpg://app_migrator:{MIGRATOR_DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+)
 os.environ["MIGRATION_DATABASE_URL"] = (
     f"postgresql+asyncpg://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
 )
 os.environ["APP_DB_PASSWORD"] = APP_DB_PASSWORD
+os.environ["APP_AUTH_DB_PASSWORD"] = AUTH_DB_PASSWORD
+os.environ["APP_WORKER_DB_PASSWORD"] = WORKER_DB_PASSWORD
+os.environ["APP_MIGRATOR_DB_PASSWORD"] = MIGRATOR_DB_PASSWORD
 os.environ["SECRET_KEY"] = "test-secret-key-" + "a" * 48
 os.environ["OAUTH_TOKEN_ENC_KEY"] = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
 os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"

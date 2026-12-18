@@ -31,7 +31,12 @@ from app.core.security import (
     verify_password,
 )
 from app.db.base import MembershipRole
-from app.db.functions import tenant_slug_exists, user_by_email
+from app.db.functions import (
+    credentials_by_email,
+    password_hash_by_id,
+    tenant_slug_exists,
+    user_by_email,
+)
 from app.db.session import apply_rls
 from app.models.identity import Invitation, Membership, RefreshToken, Tenant, User
 from app.schemas.auth import LoginRequest, RegisterRequest
@@ -198,7 +203,8 @@ async def login(
     if user.locked_until is not None and user.locked_until > now:
         raise LockedError(details={"locked_until": user.locked_until.isoformat()})
 
-    if not verify_password(user.password_hash, payload.password):
+    credentials = await credentials_by_email(db, email)
+    if credentials is None or not verify_password(credentials[1], payload.password):
         user.failed_login_count += 1
         if user.failed_login_count >= MAX_FAILED_LOGINS:
             user.locked_until = now + timedelta(minutes=LOCK_MINUTES)
@@ -355,11 +361,12 @@ async def request_password_reset(
 ) -> None:
     """Luôn trả về thành công để tránh dò email tồn tại."""
     lookup = await user_by_email(db, email.lower())
-    if lookup is None or not lookup.password_hash or lookup.status != "active":
+    if lookup is None or lookup.status != "active":
         return
-    token = create_password_reset_token(
-        user_id=lookup.id, password_hash=lookup.password_hash, settings=settings
-    )
+    credentials = await credentials_by_email(db, email.lower())
+    if credentials is None:
+        return
+    token = create_password_reset_token(user_id=lookup.id, password_hash=credentials[1], settings=settings)
     link = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={token}"
     await sender.send(
         to=lookup.email,
@@ -386,7 +393,8 @@ async def reset_password(
 
     await apply_rls(db, user_id=user_id)
     user = await db.get(User, user_id)
-    if user is None or not user.password_hash or not reset_token_matches(claims, user.password_hash):
+    current_hash = await password_hash_by_id(db, user_id)
+    if user is None or not current_hash or not reset_token_matches(claims, current_hash):
         raise UnauthorizedError(
             "Liên kết đã được sử dụng hoặc không còn hiệu lực.", code="RESET_TOKEN_INVALID"
         )
@@ -438,6 +446,8 @@ async def accept_invitation(
                 invited_by=invitation.created_by,
             )
         )
+    # Thứ tự quan trọng: policy membership cần lời mời còn 'pending' tại thời điểm INSERT
+    await db.flush()
     invitation.status = "accepted"
     invitation.accepted_at = now
     await db.flush()

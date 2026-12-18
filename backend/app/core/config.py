@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     TRUSTED_PROXY: int = 0
 
     DATABASE_URL: str = ""
+    AUTH_DATABASE_URL: str = ""
+    WORKER_DATABASE_URL: str = ""
     MIGRATION_DATABASE_URL: str = ""
     DB_POOL_SIZE: int = 10
     DB_ECHO: bool = False
@@ -53,6 +55,16 @@ class Settings(BaseSettings):
     FEATURE_CHANNEL_ANALYTICS: bool = True
     FEATURE_COMPETITOR_MODE: bool = True
     FEATURE_THUMBNAIL_VISION: bool = False
+
+    @property
+    def auth_database_url(self) -> str:
+        """URL của role `app_auth`; chưa cấu hình thì dùng chung `app_rw` (chỉ cho dev/test)."""
+        return self.AUTH_DATABASE_URL or self.DATABASE_URL
+
+    @property
+    def worker_database_url(self) -> str:
+        """URL của role `app_worker`; chưa cấu hình thì dùng chung `app_rw` (chỉ cho dev/test)."""
+        return self.WORKER_DATABASE_URL or self.DATABASE_URL
 
     @field_validator("TRUSTED_PROXY", mode="before")
     @classmethod

@@ -10,12 +10,13 @@ import logging
 import os
 import socket
 import sys
+import uuid
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy import text
 
 from app.core.logging import configure_logging
-from app.db.session import session_scope
+from app.db.session import ROLE_WORKER, session_scope
 from app.models.ops import BackgroundJob
 from app.services import jobs as jobs_service
 
@@ -30,15 +31,15 @@ def register_handler(kind: str, handler: Handler) -> None:
 
 async def tenants_with_due_jobs() -> list:
     """Chỉ những tenant có job đến hạn — worker không đọc được toàn bộ bảng tenants."""
-    async with session_scope() as db:
+    async with session_scope(role=ROLE_WORKER) as db:
         rows = await db.execute(text("SELECT tenant_id FROM worker_tenant_ids_with_jobs()"))
         return list(rows.scalars().all())
 
 
-async def process_tenant(tenant_id, worker_id: str, max_jobs: int = 100) -> int:
+async def process_tenant(tenant_id: uuid.UUID, worker_id: str, max_jobs: int = 100) -> int:
     processed = 0
     while processed < max_jobs:
-        async with session_scope(tenant_id=tenant_id) as db:
+        async with session_scope(tenant_id=tenant_id, role=ROLE_WORKER) as db:
             job = await jobs_service.claim_next_for_tenant(db, tenant_id=tenant_id, worker_id=worker_id)
             if job is None:
                 return processed

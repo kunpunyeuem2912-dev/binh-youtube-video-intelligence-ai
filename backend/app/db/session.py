@@ -33,10 +33,15 @@ def _apply_rls_context(session: Session, transaction: Any, connection: Any) -> N
         connection.execute(text("SELECT set_config(:key, :value, true)"), {"key": key, "value": str(value)})
 
 
-def build_engine(settings: Settings | None = None) -> AsyncEngine:
+ROLE_RW = "rw"
+ROLE_AUTH = "auth"
+ROLE_WORKER = "worker"
+
+
+def build_engine(settings: Settings | None = None, url: str | None = None) -> AsyncEngine:
     settings = settings or get_settings()
     return create_async_engine(
-        settings.DATABASE_URL,
+        url or settings.DATABASE_URL,
         echo=settings.DB_ECHO,
         pool_size=settings.DB_POOL_SIZE,
         max_overflow=settings.DB_POOL_SIZE,
@@ -44,22 +49,29 @@ def build_engine(settings: Settings | None = None) -> AsyncEngine:
     )
 
 
-_engine: AsyncEngine | None = None
-_session_factory: async_sessionmaker[AsyncSession] | None = None
+_engines: dict[str, AsyncEngine] = {}
+_factories: dict[str, async_sessionmaker[AsyncSession]] = {}
 
 
-def get_engine() -> AsyncEngine:
-    global _engine
-    if _engine is None:
-        _engine = build_engine()
-    return _engine
+def _role_url(role: str) -> str:
+    settings = get_settings()
+    if role == ROLE_AUTH:
+        return settings.auth_database_url
+    if role == ROLE_WORKER:
+        return settings.worker_database_url
+    return settings.DATABASE_URL
 
 
-def get_session_factory() -> async_sessionmaker[AsyncSession]:
-    global _session_factory
-    if _session_factory is None:
-        _session_factory = async_sessionmaker(get_engine(), expire_on_commit=False, autoflush=False)
-    return _session_factory
+def get_engine(role: str = ROLE_RW) -> AsyncEngine:
+    if role not in _engines:
+        _engines[role] = build_engine(url=_role_url(role))
+    return _engines[role]
+
+
+def get_session_factory(role: str = ROLE_RW) -> async_sessionmaker[AsyncSession]:
+    if role not in _factories:
+        _factories[role] = async_sessionmaker(get_engine(role), expire_on_commit=False, autoflush=False)
+    return _factories[role]
 
 
 def set_rls_context(
@@ -102,7 +114,18 @@ async def apply_rls(
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:
+    """Session của role `app_rw` cho endpoint thường."""
     async with get_session_factory()() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+
+
+async def get_auth_db() -> AsyncIterator[AsyncSession]:
+    """Session của role `app_auth` — chỉ dùng cho endpoint xác thực (có quyền đọc hash)."""
+    async with get_session_factory(ROLE_AUTH)() as session:
         try:
             yield session
         except Exception:
@@ -115,8 +138,9 @@ async def session_scope(
     *,
     tenant_id: uuid.UUID | str | None = None,
     user_id: uuid.UUID | str | None = None,
+    role: str = ROLE_RW,
 ) -> AsyncIterator[AsyncSession]:
-    async with get_session_factory()() as session:
+    async with get_session_factory(role)() as session:
         set_rls_context(session, tenant_id=tenant_id, user_id=user_id)
         try:
             yield session
@@ -127,8 +151,7 @@ async def session_scope(
 
 
 async def dispose_engine() -> None:
-    global _engine, _session_factory
-    if _engine is not None:
-        await _engine.dispose()
-    _engine = None
-    _session_factory = None
+    for engine in _engines.values():
+        await engine.dispose()
+    _engines.clear()
+    _factories.clear()

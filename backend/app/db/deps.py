@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
@@ -99,7 +99,7 @@ async def get_principal(
     )
 
 
-def require_role(*roles: str):
+def require_role(*roles: str) -> Callable[[Principal], Awaitable[Principal]]:
     """Chấp nhận role tối thiểu; owner luôn cao nhất."""
     minimum = min(ROLE_RANK[role] for role in roles)
 

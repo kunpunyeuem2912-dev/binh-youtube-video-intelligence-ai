@@ -45,4 +45,5 @@ def get_email_sender(settings: Settings) -> EmailSender:
     backend = _BACKENDS.get(settings.EMAIL_BACKEND.lower())
     if backend is None:
         raise RuntimeError(f"EMAIL_BACKEND không hỗ trợ: {settings.EMAIL_BACKEND}")
-    return backend(settings)
+    sender: EmailSender = backend(settings)
+    return sender

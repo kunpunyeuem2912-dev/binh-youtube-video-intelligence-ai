@@ -65,6 +65,9 @@ jobs:
       - name: Format check (ruff)
         run: ruff format --check backend tests
 
+      - name: Type check (mypy)
+        run: python -m mypy
+
       - name: Run tests
         run: python -m pytest
 

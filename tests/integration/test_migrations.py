@@ -132,8 +132,9 @@ async def test_migrations_are_reversible():
         await asyncio.to_thread(command.upgrade, config, "head")
         tables, policies, roles = await _scratch_stats()
         assert set(ALL_TABLES) <= tables
-        assert policies == len(TENANT_TABLES) + 6  # + users (3) và tenants (3)
-        assert {"app_rw", "app_auditor"} <= roles
+        # 16 bảng tenant (memberships tách 4 policy riêng nên +3) + users (3) + tenants (3)
+        assert policies == len(TENANT_TABLES) + 3 + 6
+        assert {"app_rw", "app_auth", "app_worker", "app_migrator", "app_definer"} <= roles
 
         await asyncio.to_thread(command.downgrade, config, "base")
         tables, policies, roles = await _scratch_stats()
@@ -145,7 +146,7 @@ async def test_migrations_are_reversible():
         await asyncio.to_thread(command.upgrade, config, "head")
         tables, policies, _ = await _scratch_stats()
         assert set(ALL_TABLES) <= tables
-        assert policies == len(TENANT_TABLES) + 6
+        assert policies == len(TENANT_TABLES) + 3 + 6
     finally:
         os.environ["MIGRATION_DATABASE_URL"] = original_url
         get_settings.cache_clear()
@@ -157,7 +158,8 @@ async def test_orm_metadata_matches_database():
     import app.models  # noqa: F401
     from app.db.base import Base
 
-    engine = create_async_engine(os.environ["DATABASE_URL"])
+    # Đọc schema bằng connection quản trị: app_rw chỉ thấy cột nó có quyền (đúng thiết kế)
+    engine = create_async_engine(os.environ["MIGRATION_DATABASE_URL"])
     async with engine.connect() as conn:
         rows = (
             await conn.execute(
@@ -244,3 +246,17 @@ async def test_enum_values_match_database():
     assert set(db_values) == set(expected)
     for type_name, enum_cls in expected.items():
         assert db_values[type_name] == {member.value for member in enum_cls}, f"enum {type_name} lệch"
+
+
+async def test_role_password_requires_explicit_env_in_production(monkeypatch):
+    """Production không được dùng chung một mật khẩu cho nhiều role."""
+    import importlib
+
+    module = importlib.import_module("migrations.versions.0004_security_roles")
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("APP_AUTH_DB_PASSWORD", raising=False)
+    with pytest.raises(RuntimeError):
+        module._role_password("APP_AUTH_DB_PASSWORD")
+
+    monkeypatch.setenv("APP_AUTH_DB_PASSWORD", "mat-khau-rieng")
+    assert module._role_password("APP_AUTH_DB_PASSWORD") == "mat-khau-rieng"

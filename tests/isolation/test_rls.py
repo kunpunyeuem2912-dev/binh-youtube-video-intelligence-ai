@@ -13,6 +13,8 @@ pytestmark = pytest.mark.asyncio
 
 TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+USER_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+USER_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 
 
 async def _seed() -> None:
@@ -28,6 +30,20 @@ async def _seed() -> None:
                 "(:a, 'UC_A', 'Kênh A'), (:b, 'UC_B', 'Kênh B')"
             ),
             {"a": TENANT_A, "b": TENANT_B},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO users (id, email, password_hash) VALUES "
+                "(:ua, 'a@example.com', 'x'), (:ub, 'b@example.com', 'x')"
+            ),
+            {"ua": USER_A, "ub": USER_B},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO memberships (tenant_id, user_id, role) VALUES "
+                "(:a, :ua, 'owner'), (:b, :ub, 'owner')"
+            ),
+            {"a": TENANT_A, "b": TENANT_B, "ua": USER_A, "ub": USER_B},
         )
     await engine.dispose()
 
@@ -45,11 +61,23 @@ async def test_without_tenant_context_no_rows_visible():
     assert count == 0
 
 
-async def test_with_tenant_context_only_own_rows():
+async def test_tenant_context_alone_is_not_enough():
+    """Đặt app.tenant_id (như SQL injection) mà không phải thành viên → không thấy gì."""
     await _seed()
     engine = await _app_engine()
     async with engine.begin() as conn:
         await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
+        rows = (await conn.execute(text("SELECT title FROM channels"))).scalars().all()
+    await engine.dispose()
+    assert rows == []
+
+
+async def test_with_member_context_only_own_rows():
+    await _seed()
+    engine = await _app_engine()
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(TENANT_A)})
+        await conn.execute(text("SELECT set_config('app.user_id', :u, true)"), {"u": str(USER_A)})
         rows = (await conn.execute(text("SELECT title FROM channels"))).scalars().all()
     await engine.dispose()
     assert rows == ["Kênh A"]

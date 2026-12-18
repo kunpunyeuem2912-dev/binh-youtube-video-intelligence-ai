@@ -14,7 +14,7 @@ from app.core.net import client_ip
 from app.core.rate_limit import AUTH_RATE_LIMIT_PER_MINUTE, get_rate_limiter
 from app.db.deps import CurrentPrincipal, Principal, get_principal
 from app.db.functions import my_workspaces
-from app.db.session import apply_rls, get_db
+from app.db.session import apply_rls, get_auth_db, get_db
 from app.models.identity import User
 from app.schemas.auth import (
     AcceptInvitationRequest,
@@ -31,6 +31,7 @@ from app.schemas.auth import (
 from app.schemas.common import TenantSummary
 from app.schemas.tenant import InvitationAccepted
 from app.services import auth as auth_service
+from app.services.auth import IssuedSession
 from app.services.email import get_email_sender
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -74,7 +75,11 @@ def _clear_session_cookies(response: Response, settings: Settings) -> None:
 
 
 def _token_response(
-    request: Request, response: Response, settings: Settings, user: User, session
+    request: Request,
+    response: Response,
+    settings: Settings,
+    user: User,
+    session: IssuedSession,
 ) -> TokenResponse:
     _set_session_cookies(response, session.refresh_token, settings)
     native = request.headers.get("x-client-type", "").lower() == "native"
@@ -93,7 +98,7 @@ async def register(
     payload: RegisterRequest,
     request: Request,
     response: Response,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
     ip = await _rate_limit(request, settings, "register")
@@ -109,7 +114,7 @@ async def login(
     payload: LoginRequest,
     request: Request,
     response: Response,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
     ip = await _rate_limit(request, settings, "login")
@@ -124,7 +129,7 @@ async def login(
 async def refresh(
     request: Request,
     response: Response,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     payload: RefreshRequest | None = None,
 ) -> TokenResponse:
@@ -151,7 +156,7 @@ async def refresh(
 async def logout(
     request: Request,
     response: Response,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     payload: RefreshRequest | None = None,
 ) -> MessageResponse:
@@ -194,7 +199,7 @@ async def me(
 async def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> MessageResponse:
     ip = await _rate_limit(request, settings, "forgot")
@@ -207,7 +212,7 @@ async def forgot_password(
 async def reset_password(
     payload: ResetPasswordRequest,
     request: Request,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> MessageResponse:
     ip = await _rate_limit(request, settings, "reset")

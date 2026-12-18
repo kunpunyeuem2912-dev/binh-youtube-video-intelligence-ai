@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -221,3 +222,37 @@ async def test_refresh_rejected_when_account_locked(client):
     response = await client.post("/api/v1/auth/refresh", headers={"X-CSRF-Token": csrf})
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ACCOUNT_DISABLED"
+
+
+async def test_api_never_returns_password_hash(client):
+    """Không endpoint nào trả hash; DB vẫn lưu hash argon2 thật."""
+    import json
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    email = "no-hash@example.com"
+    register = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "MatKhauRatManh123", "workspace_name": "WS Hash"},
+    )
+    assert register.status_code == 201, register.text
+    token = register.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    login = await client.post("/api/v1/auth/login", json={"email": email, "password": "MatKhauRatManh123"})
+    me = await client.get("/api/v1/auth/me", headers=headers)
+    members = await client.get("/api/v1/tenants/current/members", headers=headers)
+    assert login.status_code == 200, login.text
+    assert me.status_code == 200 and members.status_code == 200
+
+    for payload in (register.json(), login.json(), me.json(), members.json()):
+        raw = json.dumps(payload)
+        assert "password_hash" not in raw
+        assert "argon2" not in raw
+
+    engine = create_async_engine(os.environ["MIGRATION_DATABASE_URL"])
+    async with engine.connect() as conn:
+        stored = await conn.scalar(text("SELECT password_hash FROM users WHERE email = :e"), {"e": email})
+    await engine.dispose()
+    assert stored and stored.startswith("$argon2"), "DB phải lưu hash argon2, không phải plaintext"

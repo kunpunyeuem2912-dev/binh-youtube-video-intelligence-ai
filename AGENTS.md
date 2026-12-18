@@ -10,8 +10,8 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 
 - **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
 - Backend chạy thật: FastAPI + 18 bảng ORM + 3 migration (schema, RLS, least privilege) + auth + tenancy/RBAC + lời mời + quota + worker job.
-- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, **97 test** (95 + 2 test Redis).
-- CI có 4 job: Backend (ruff + 97 test với PostgreSQL 16 + Redis 7), Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks).
+- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, **119 test** (117 + 2 test Redis).
+- CI có 4 job: Backend (ruff + mypy + 119 test với PostgreSQL 16 + Redis 7), Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks).
 - CI chạy trên `pull_request` và push vào `main`; PR #1 đã xanh thật (`67 passed`). Push lên nhánh tính năng
   KHÔNG tạo run — đừng kết luận CI từ việc không thấy run.
 - **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
@@ -78,6 +78,17 @@ python3 tools/check_docs_consistency.py
 13. `get_principal` kiểm tra `users.status`/`locked_until` mỗi request → token còn hạn vẫn bị chặn khi tài khoản bị khoá.
 14. Bandit B105 báo nhầm enum (`LLM_TOKEN_IN`) → dùng `# nosec B105` kèm lý do, không tắt cả rule.
 15. `pip-audit` fail khi dependency có CVE: nâng version trong `requirements.txt` (đã nâng `cryptography` lên `>=50,<51`).
+16. RLS **không tin** `app.tenant_id`: policy đòi `tenant_id IN (SELECT app_authorized_tenant_ids())` — membership thật của
+    `app.user_id`. Thêm bảng tenant mới thì dùng đúng biểu thức `TENANT_MATCH` trong `0004_security_roles.py`.
+17. `memberships` có 4 policy tách theo lệnh (select/insert/update/delete) để chặn tự thêm mình vào tenant khác; đừng gộp
+    thành `FOR ALL`.
+18. `password_hash` bị cô lập ở tầng cột: `app_rw` không `SELECT` được; chỉ `app_auth` EXECUTE
+    `auth_credentials_by_email`/`auth_password_hash_by_id`. Endpoint xác thực phải dùng `get_auth_db`.
+19. `app_worker` là role riêng: chỉ chạm bảng tenant + `worker_tenant_ids_with_jobs()`, không đọc `users`/`tenants`.
+    Test `tests/isolation/test_role_privileges.py` chạy bằng đúng credential của từng role (không dùng superuser).
+20. Worker trong Docker không được dùng healthcheck của image (kiểm tra cổng 8000) — compose override bằng kiểm tra
+    `/proc/1/cmdline`.
+21. Test đọc metadata schema (`information_schema`) phải dùng connection quản trị: `app_rw` chỉ thấy cột nó có quyền.
 
 ## 6. Môi trường phát triển hiện tại
 

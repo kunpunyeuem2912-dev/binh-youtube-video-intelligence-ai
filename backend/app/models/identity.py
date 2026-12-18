@@ -52,7 +52,7 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "users"
 
     email: Mapped[str] = mapped_column(CITEXT, nullable=False, unique=True)
-    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
     full_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     locale: Mapped[str] = mapped_column(String(10), nullable=False, server_default=text("'vi'"))
     is_email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))

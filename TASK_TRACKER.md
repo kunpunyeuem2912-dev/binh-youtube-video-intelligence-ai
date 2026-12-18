@@ -8,14 +8,14 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 16 | 16 | 0 | 0 | 0 |
+| P1 | 23 | 23 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
 | P5 | 6 | 0 | 0 | 6 | 0 |
 | P6 | 6 | 0 | 0 | 6 | 0 |
 | P7 | 5 | 0 | 0 | 5 | 0 |
-| **Tổng** | **65** | **25** | **0** | **40** | **0** |
+| **Tổng** | **72** | **32** | **0** | **40** | **0** |
 
 ## 2. Danh sách task
 
@@ -46,6 +46,13 @@
 | T1-14 | An toàn migration: không DROP ROLE/xoá dữ liệu, test tĩnh + roundtrip trước khi áp dụng | P1 | done | T1-03 | `tests/integration/test_migration_safety.py`: chặn `DROP ROLE/DATABASE/SCHEMA`, `TRUNCATE TABLE`, `DELETE FROM`, `DROP TABLE` trong downgrade, kiểm tra single head |
 | T1-15 | CI security gate: bandit, pip-audit, gitleaks | P1 | done | T1-09 | Job `Security (bandit + pip-audit)` và `Secret scan (gitleaks)`; nâng `cryptography>=50,<51` để vá 4 CVE; bandit 0 phát hiện |
 | T1-16 | Rate limit Redis cho nhiều instance + fallback in-process có cảnh báo | P1 | done | T1-07 | `core/rate_limit.py`: `RedisRateLimiter` (INCR/EXPIRE), `RATE_LIMIT_FAIL_CLOSED`, test 2 instance chia sẻ bộ đếm; CI chạy Redis 7 service |
+| T1-17 | Cô lập `password_hash`: bỏ khỏi kết quả `user_by_email`, thêm `auth_credentials_by_email`/`auth_password_hash_by_id`, cột `deferred` ở ORM | P1 | done | T1-15 | Chỉ `app_auth` EXECUTE; `app_rw` không có quyền cột; `test_role_privileges` + `test_api_never_returns_password_hash` |
+| T1-18 | RLS không tin GUC: policy đòi `tenant_id IN app_authorized_tenant_ids()`, `memberships` tách 4 policy, worker là role riêng | P1 | done | T1-17 | `test_tenant_context_tamper.py` (9 test) mô phỏng SQL injection đổi `app.tenant_id`/`app.user_id` |
+| T1-19 | Tách role DB: `app_auth`, `app_worker`, `app_migrator`, `app_definer` + chuyển ownership schema | P1 | done | T1-18 | `0004_security_roles`; ma trận quyền ở `SECURITY_PLAN.md` §5.1 |
+| T1-20 | mypy chạy trong CI (40 file, 0 lỗi) | P1 | done | T1-01 | `[tool.mypy]` trong `pyproject.toml`, bước "Type check" trong job backend |
+| T1-21 | Kiểm chứng role migration: `app_migrator` chạy được DDL nhưng vẫn bị RLS | P1 | done | T1-19 | `test_app_migrator_can_run_ddl_for_future_migrations`, `test_app_migrator_is_still_subject_to_rls` |
+| T1-22 | Ghi mô hình đe doạ SQL injection + rủi ro còn lại (mạo danh `app.user_id`) | P1 | done | T1-18 | `SECURITY_PLAN.md` §5.2, §5.3 |
+| T1-23 | Sửa healthcheck worker trong Docker (image kiểm tra cổng 8000 nên worker luôn unhealthy) | P1 | done | T1-19 | Compose override kiểm tra `/proc/1/cmdline`; `docker compose ps` → worker `healthy` |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -158,7 +165,10 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 - **CI chỉ chạy trên `pull_request` và push vào `main`** (theo `on:` trong workflow). Push lên nhánh tính năng
   không tạo run, và `workflow_dispatch` chỉ khả dụng khi workflow đã có trên nhánh mặc định — đó là lý do
   trước khi mở PR #1 thấy 0 run. Không kết luận "CI đỏ/xanh" từ việc không thấy run.
-- Bật mypy trong CI (Phase 2). bandit, pip-audit, gitleaks đã bật và xanh.
+- mypy đã bật trong CI (T1-20): `python -m mypy` → 0 lỗi trên 40 file.
+- Rủi ro còn lại đã ghi nhận: SQL injection đủ mạnh để `SET app.user_id` có thể mạo danh một user (không đọc được hash,
+  không sang tenant khác). Hướng xử lý triệt để: role DB theo tenant + `SET ROLE` (`SECURITY_PLAN.md` §5.3).
+- Migration đầu tiên trên database trắng cần role owner (tạo schema); từ `0004` object thuộc `app_migrator`.
 - Rate limit: Redis đã hiện thực (`REDIS_URL`); nếu chạy nhiều instance mà **không** đặt `REDIS_URL` thì bộ đếm
   tách rời từng tiến trình — giới hạn này được log cảnh báo và ghi trong `SECURITY_PLAN.md` §11.
 - Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.

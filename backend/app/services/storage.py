@@ -10,7 +10,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.core.config import Settings
 
@@ -86,7 +86,7 @@ class S3StorageBackend:
             raise StorageError("STORAGE_S3_BUCKET chưa cấu hình")
         self.settings = settings
 
-    def _client(self):
+    def _client(self) -> Any:
         try:
             import boto3
         except ImportError as exc:
@@ -108,7 +108,8 @@ class S3StorageBackend:
     async def read(self, key: str) -> bytes:
         client = self._client()
         response = await asyncio.to_thread(client.get_object, Bucket=self.settings.STORAGE_S3_BUCKET, Key=key)
-        return response["Body"].read()
+        body: bytes = response["Body"].read()
+        return body
 
     async def delete(self, key: str) -> None:
         client = self._client()
