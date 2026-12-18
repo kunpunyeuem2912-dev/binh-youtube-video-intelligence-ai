@@ -1,6 +1,6 @@
 # TASK TRACKER — BÌNH YOUTUBE VIDEO INTELLIGENCE AI
 
-> Cập nhật lần cuối: 2026-12-18 · Phase hiện tại: **P0 hoàn thành (đã xác nhận), chưa bắt đầu P1**
+> Cập nhật lần cuối: 2026-12-18 · Phase hiện tại: **P1 hoàn thành nền tảng backend, chờ xác nhận sang P2**
 > Trạng thái hợp lệ: `todo`, `in_progress`, `done`, `blocked`
 
 ## 1. Tổng hợp theo phase
@@ -8,14 +8,14 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 11 | 0 | 0 | 11 | 0 |
+| P1 | 11 | 11 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
 | P5 | 6 | 0 | 0 | 6 | 0 |
 | P6 | 6 | 0 | 0 | 6 | 0 |
 | P7 | 5 | 0 | 0 | 5 | 0 |
-| **Tổng** | **60** | **9** | **0** | **51** | **0** |
+| **Tổng** | **60** | **20** | **0** | **40** | **0** |
 
 ## 2. Danh sách task
 
@@ -30,17 +30,17 @@
 | T0-07 | Tạo cấu trúc thư mục + `.env.example` + `AGENTS.md` | P0 | done | T0-02 | Có README con trong mỗi thư mục |
 | T0-08 | Cập nhật `README.md` (giữ nội dung gốc) | P0 | done | T0-06 | Thêm giới hạn, chi phí, quickstart |
 | T0-09 | Viết `tools/check_docs_consistency.py` và chạy xanh | P0 | done | T0-03, T0-04, T0-05 | 8 nhóm kiểm tra |
-| T1-01 | Khởi tạo `backend/` (FastAPI app, settings, logging, error handler) | P1 | todo | T0-09 | pydantic-settings, fail-fast production |
-| T1-02 | SQLAlchemy models 18 bảng + Alembic `0001_initial` | P1 | todo | T1-01 | Khớp `DATABASE_SCHEMA.md` |
-| T1-03 | Migration `0002_rls`: bật RLS, policy, role `app_rw` | P1 | todo | T1-02 | `FORCE ROW LEVEL SECURITY` |
-| T1-04 | Auth: register/login/refresh rotation/reuse detection/logout | P1 | todo | T1-02 | Argon2id, JWT 15m, cookie httpOnly |
-| T1-05 | Auth: forgot/reset password + audit log | P1 | todo | T1-04 | Token một lần, TTL 30m |
-| T1-06 | Tenancy middleware + `require_role` + repository pattern | P1 | todo | T1-03 | `tenant_id` chỉ từ JWT |
-| T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | todo | T1-06 | In-process, thay Redis sau |
-| T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | todo | T1-02 | `JOB_EXECUTOR=worker` |
-| T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | todo | T1-01 | ruff, mypy, bandit, pip-audit, gitleaks |
-| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | todo | T1-03, T1-04 | Bắt buộc xanh trước P2 |
-| T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | todo | T1-06 | Token hash một lần, TTL 7 ngày |
+| T1-01 | Khởi tạo `backend/` (FastAPI app, settings, logging, error handler) | P1 | done | T0-09 | `app/main.py`, `core/{config,errors,logging}.py`; fail-fast khi thiếu secret ở production |
+| T1-02 | SQLAlchemy models 18 bảng + Alembic `0001_initial` | P1 | done | T1-01 | `models/*` 18 bảng + `0001_initial_schema.py`; đã chạy trên PostgreSQL 16 |
+| T1-03 | Migration `0002_rls`: bật RLS, policy, role `app_rw` | P1 | done | T1-02 | `0002_rls.py`: role `app_rw`/`app_auditor`, 16 policy, trigger `updated_at`; kiểm chứng bằng test |
+| T1-04 | Auth: register/login/refresh rotation/reuse detection/logout | P1 | done | T1-02 | Argon2id, JWT 15 phút, refresh rotation + phát hiện reuse, lockout 5 lần/15 phút |
+| T1-05 | Auth: forgot/reset password + audit log | P1 | done | T1-04 | Reset token stateless gắn `password_hash`, TTL 30 phút; gửi qua cổng `services/email.py` |
+| T1-06 | Tenancy middleware + `require_role` + repository pattern | P1 | done | T1-03 | `db/deps.py`: `get_db`, `get_principal`, `get_tenant_db`, `require_role`; RLS `SET LOCAL` |
+| T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | done | T1-06 | `core/rate_limit.py` (in-process) + `services/usage.py`: 10.000 unit YouTube/ngày, 60 lượt/ngày |
+| T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | done | T1-02 | `services/jobs.py` + `app/worker.py`: SKIP LOCKED, backoff luỹ thừa, `--once` để test |
+| T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | done | T1-01 | `docker-compose.yml`, `backend/Dockerfile`, CI ruff + pytest + docs; image và container đã chạy thật |
+| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | done | T1-03, T1-04 | 47 test xanh trên PostgreSQL thật: 12 test cách ly tenant, 5 test RLS trực tiếp |
+| T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | done | T1-06 | `POST /auth/invitations/accept` + `services/tenancy.py`; hash một lần, TTL 7 ngày |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -89,11 +89,24 @@
 | 2026-12-18 | P0 | Khởi tạo tài liệu kiến trúc, schema, API, bảo mật, kế hoạch; tạo skeleton thư mục; script kiểm tra nhất quán chạy xanh |
 | 2026-12-18 | P0 | Rà soát toàn bộ: bổ sung bảng `refresh_tokens` (18 bảng), endpoint ANL-09/AUTH-11 (48 endpoint), sửa audit_logs FK, chuẩn hoá cách ly 3 lớp, thêm `TRUSTED_PROXY` |
 | 2026-12-18 | P0 | Chủ dự án xác nhận hoàn thành Phase 0 |
-| - | P1 | Chưa bắt đầu, đang chờ xác nhận |
+| 2026-12-18 | P1 | Chủ dự án xác nhận Phase 0 + chốt Q1–Q6 (kèm 3 yêu cầu: Storage Adapter, kiến trúc email sẵn sàng, giữ kế hoạch Google OAuth) |
+| 2026-12-18 | P1 | Dựng backend FastAPI + 18 bảng ORM + 2 migration (schema, RLS) chạy thật trên PostgreSQL 16 |
+| 2026-12-18 | P1 | Auth đầy đủ (register/login/refresh rotation/logout/reset), tenancy + RBAC, lời mời, quota, rate limit, worker job |
+| 2026-12-18 | P1 | Sửa 2 lỗi phát hiện qua test: `INSERT ... RETURNING` trên `audit_logs` toàn cục bị policy SELECT chặn; bộ đếm sai mật khẩu bị rollback khi raise |
+| 2026-12-18 | P1 | Docker image build + chạy container thật: `/health` và `/health/ready` trả `migrations: 0002` |
 
-## 4. Câu hỏi mở cần quyết định trước Phase 1
+## 4. Câu hỏi mở — ĐÃ CHỐT (2026-12-18)
 
-| # | Câu hỏi | Đề xuất mặc định |
+Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm 3 yêu cầu bổ sung:
+
+1. **Storage**: Phase 1 dùng local storage nhưng phải có **Storage Adapter** để chuyển sang Cloud Storage — đã hiện thực
+   ở `backend/app/services/storage.py` (`LocalStorageBackend`, `S3StorageBackend`, `get_storage`, `tenant_key`).
+2. **SMTP**: không cần ở Phase 1, nhưng kiến trúc phải sẵn sàng — đã có cổng `EmailSender` + registry backend,
+   hiện dùng `ConsoleEmailSender`.
+3. **Google login**: có thể lùi sang P6/P7 nhưng **không được xoá** kế hoạch Google OAuth để kết nối kênh YouTube
+   (cần cho YouTube Analytics) — kế hoạch P1/P2 giữ nguyên (`GOOGLE_OAUTH_*`, `integrations/google_oauth.py`).
+
+| # | Câu hỏi | Quyết định |
 |---|---|---|
 | Q1 | Triển khai thử trên VPS riêng hay chỉ Docker Compose local? | Docker Compose local trước, VPS ở P7 |
 | Q2 | Có cần xác thực email thật (SMTP) ở Phase 1 không? | Không bắt buộc: log link ra console ở dev, cấu hình SMTP ở P7 |
@@ -107,3 +120,22 @@
 - Mỗi PR phải cập nhật đúng một dòng task tương ứng (hoặc thêm task mới).
 - Task bị chặn phải ghi lý do vào cột `Ghi chú` và đổi status thành `blocked`.
 - Không đánh `done` khi CI đỏ hoặc tài liệu chưa cập nhật.
+
+## 6. Exit gate P1 — kết quả kiểm chứng (2026-12-18)
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1598 kiểm tra xanh |
+| Lint | `ruff check backend tests` | ✅ 0 lỗi |
+| Format | `ruff format --check backend tests` | ✅ 55 file đã chuẩn |
+| Test | `python -m pytest` | ✅ 47 passed (unit 15, integration 20, isolation 12) |
+| Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 16 policy RLS |
+| Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0002` |
+
+## 7. Việc còn lại trước khi mở P2
+
+- Bật thêm mypy, bandit, pip-audit, gitleaks trong CI (cần thêm dependency; hiện CI chạy ruff + pytest + docs).
+- Rate limit đang in-process (đúng cho 1 instance); khi scale ngang cần Redis — biến `REDIS_URL` đã có sẵn.
+- Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.
+- Các endpoint còn lại trong 48 (analysis, agents, reports) thuộc P3/P5.
+- Chưa có `.env` thật trên máy; dùng `.env.example` + `MIGRATION_DATABASE_URL` khi chạy local.

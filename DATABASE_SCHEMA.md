@@ -62,6 +62,7 @@ Cột chung cho hầu hết bảng: `id uuid PK`, `created_at timestamptz NOT NU
 | full_name | varchar(120) | NULL | |
 | locale | varchar(10) | NOT NULL DEFAULT 'vi' | |
 | is_email_verified | boolean | NOT NULL DEFAULT false | Phase 1 luôn false (chưa gửi email); bật xác thực ở Phase 7 |
+| is_platform_admin | boolean | NOT NULL DEFAULT false | Quản trị nền tảng (không phải owner workspace); chỉ dùng cho vận hành, không cấp quyền xem dữ liệu tenant |
 | status | varchar(20) | NOT NULL DEFAULT 'active', CHECK IN ('active','locked','deleted') | |
 | failed_login_count | smallint | NOT NULL DEFAULT 0 | |
 | locked_until | timestamptz | NULL | Khoá tạm sau nhiều lần sai |
@@ -461,3 +462,22 @@ Quy tắc vận hành:
 | `0003_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) |
 
 Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (không hardcode).
+
+## 9. Ghi chú triển khai Phase 1 (đã chạy thật trên PostgreSQL 16)
+
+- **Migration đã áp dụng**: `0001_initial_schema` (18 bảng, 12 enum, extension `citext` + `pgcrypto`) và `0002_rls`
+  (role `app_rw`/`app_auditor`, 16 policy `tenant_isolation`, trigger `set_updated_at`).
+- **Role ứng dụng**: `app_rw` chỉ có `SELECT/INSERT/UPDATE/DELETE` trên bảng nghiệp vụ, **không** có DDL,
+  và bị `REVOKE DELETE` trên `audit_logs`. Migration chạy bằng role riêng qua `MIGRATION_DATABASE_URL`.
+- **Biến phiên RLS**: `app.tenant_id`, `app.user_id`, `app.invitation_token`, `app.refresh_token` — đặt bằng
+  `set_config(..., true)` trong transaction (`SET LOCAL`), nên không rò rỉ giữa các request dùng lại connection.
+- **Policy đặc biệt**: `memberships`/`refresh_tokens` cho phép đọc theo `app.user_id` (chọn workspace khi đăng nhập,
+  thu hồi phiên), `invitations` cho phép đọc theo `app.invitation_token`, `refresh_tokens` cho phép đọc theo
+  `app.refresh_token`. Mọi `WITH CHECK` vẫn giới hạn theo tenant hoặc user.
+- **Audit toàn cục**: bản ghi `audit_logs.tenant_id IS NULL` (ví dụ đăng nhập thất bại) được phép ghi nhưng không
+  đọc được từ phiên tenant. Vì `INSERT ... RETURNING` cũng chịu policy `SELECT`, service audit sinh `id` và
+  `created_at` phía client để không dùng `RETURNING`.
+- **Token đặt lại mật khẩu là stateless**: JWT 30 phút, claim `pwf` = vân tay `password_hash`, nên token tự vô hiệu
+  sau khi đổi mật khẩu — không cần bảng riêng, không lệch với 18 bảng ở trên.
+- **Worker** claim job theo từng tenant (đặt `app.tenant_id` rồi `FOR UPDATE SKIP LOCKED`), nên không cần role
+  `BYPASSRLS` nào có thể đăng nhập.

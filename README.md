@@ -4,8 +4,9 @@ Multi-Agent YouTube Analytics & Content Intelligence SaaS
 
 Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Director** điều phối **10 AI Agent** chuyên môn. Giao diện tiếng Việt, responsive trên Android/iPhone/iPad/desktop.
 
-> **Trạng thái: Phase 0 — Kiến trúc & tài liệu hoàn tất và đã được xác nhận. Chưa có mã nguồn ứng dụng.**
-> Chưa triển khai 10 agent. Phase 1 chưa bắt đầu, đang chờ quyết định của chủ dự án.
+> **Trạng thái: Phase 0 (tài liệu) + Phase 1 (nền tảng backend) hoàn tất.**
+> Đã có backend chạy thật: xác thực, đa tenant có RLS, phân quyền, lời mời, quota, worker job, Docker + CI.
+> **Chưa có frontend và chưa triển khai 10 agent** — thuộc Phase 2–5, đang chờ xác nhận sang Phase 2.
 
 ## Tài liệu
 
@@ -67,12 +68,30 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 4. Không API key trong frontend hoặc trong git; chỉ `.env` phía server.
 5. Mỗi finding có `kind`: `observed` / `derived` / `estimated` / `unavailable` — UI hiển thị rõ.
 
-## Chạy cục bộ (sẽ hoàn thiện ở Phase 1–2)
+## Chạy cục bộ
+
+### Cách 1 — Docker Compose (khuyến nghị)
 
 ```bash
-cp .env.example .env          # điền SECRET_KEY, DATABASE_URL, GEMINI_API_KEY, YOUTUBE_API_KEY
-docker compose up --build     # db + api + worker
-# http://localhost:8000/api/v1/health/ready
+cp .env.example .env
+python3 -c "import secrets,base64;print('SECRET_KEY='+secrets.token_urlsafe(48));print('OAUTH_TOKEN_ENC_KEY='+base64.b64encode(secrets.token_bytes(32)).decode())"
+# dán 2 giá trị vừa sinh vào .env
+docker compose up -d --build     # db + migrate + api + worker
+curl http://localhost:8000/api/v1/health/ready
+# {"status":"ok","database":"ok","migrations":"0002"}
+```
+
+### Cách 2 — Chạy trực tiếp (dev)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r backend/requirements-dev.txt
+cp .env.example .env    # điền DATABASE_URL, MIGRATION_DATABASE_URL, APP_DB_PASSWORD, SECRET_KEY, OAUTH_TOKEN_ENC_KEY
+
+cd backend
+alembic -c alembic.ini upgrade head        # dùng MIGRATION_DATABASE_URL
+uvicorn app.main:app --reload              # http://localhost:8000/docs
+python -m app.worker                       # tiến trình xử lý background_jobs
 ```
 
 Frontend (Phase 4):
@@ -80,6 +99,29 @@ Frontend (Phase 4):
 ```bash
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
+
+## Kiểm thử và chất lượng mã
+
+```bash
+python -m pytest                      # 47 test: unit + integration + isolation (cần PostgreSQL 16)
+ruff check backend tests              # lint
+ruff format --check backend tests     # format
+python3 tools/check_docs_consistency.py
+```
+
+Test dùng PostgreSQL thật (không mock DB): tạo database `byvia_test`, chạy migration, rồi kiểm tra cách ly tenant
+ở cả tầng API và tầng RLS. Biến `TEST_DB_*` cho phép trỏ tới server khác (CI dùng đúng cơ chế này).
+
+## API đã có (Phase 1)
+
+| Nhóm | Endpoint |
+|---|---|
+| Hệ thống | `GET /api/v1/health`, `GET /api/v1/health/ready`, `GET /api/v1/meta/limits` |
+| Xác thực | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me`, `POST /auth/invitations/accept` |
+| Workspace | `GET/PATCH /tenants/current`, `GET /tenants/current/members`, `PATCH/DELETE /tenants/current/members/{id}`, `POST /tenants/current/invitations`, `DELETE /tenants/current/invitations/{id}` |
+
+Đặc điểm bảo mật đã kiểm chứng bằng test: refresh token rotation + phát hiện dùng lại, cookie httpOnly + CSRF,
+khoá tài khoản sau 5 lần sai, RLS chặn đọc/ghi chéo tenant, `audit_logs` không thể xoá bằng role ứng dụng.
 
 ## Kiểm tra tính nhất quán tài liệu
 

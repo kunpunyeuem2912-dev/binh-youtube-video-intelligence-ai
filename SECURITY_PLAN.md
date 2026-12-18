@@ -91,7 +91,9 @@ Quy tắc:
 | REFRESH_TOKEN_TTL_DAYS | Thời sống refresh token | no |
 | CORS_ORIGINS | Danh sách origin được phép, phân tách bằng dấu phẩy | no |
 | LOG_LEVEL | Mức log | no |
-| DATABASE_URL | Chuỗi kết nối PostgreSQL | yes |
+| DATABASE_URL | Chuỗi kết nối PostgreSQL của role ứng dụng `app_rw` (không có quyền DDL) | yes |
+| MIGRATION_DATABASE_URL | Chuỗi kết nối role có quyền DDL, chỉ dùng khi chạy Alembic | yes |
+| APP_DB_PASSWORD | Mật khẩu cho role `app_rw` do migration 0002 tạo/cập nhật | yes |
 | DB_POOL_SIZE | Số kết nối trong pool | no |
 | DB_ECHO | Bật log SQL (chỉ dev) | no |
 | GOOGLE_OAUTH_CLIENT_ID | Client ID Google OAuth | no |
@@ -122,6 +124,11 @@ Quy tắc:
 | TRUSTED_PROXY | Số hop proxy tin cậy để đọc `X-Forwarded-For`; rỗng = không tin proxy | no |
 | STORAGE_BACKEND | local hoặc s3 | no |
 | STORAGE_LOCAL_DIR | Thư mục lưu file upload/export | no |
+| STORAGE_S3_BUCKET | Tên bucket khi `STORAGE_BACKEND=s3` | yes |
+| STORAGE_S3_REGION | Region của bucket S3/R2/MinIO | no |
+| STORAGE_S3_ENDPOINT | Endpoint tuỳ biến cho R2/MinIO | no |
+| EMAIL_BACKEND | console (Phase 1) hoặc provider gửi thật ở giai đoạn sau | no |
+| EMAIL_FROM | Địa chỉ gửi mặc định | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |

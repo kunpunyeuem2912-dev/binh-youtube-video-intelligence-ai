@@ -1,0 +1,35 @@
+"""SYS-01 / SYS-02: health và readiness."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_db
+from app.schemas.common import HealthResponse, ReadyResponse
+
+router = APIRouter(tags=["system"])
+APP_VERSION = "0.1.0"
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthResponse:
+    return HealthResponse(status="ok", version=APP_VERSION, env=settings.APP_ENV)
+
+
+@router.get("/health/ready", response_model=ReadyResponse)
+async def ready(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ReadyResponse:
+    await db.execute(text("SELECT 1"))
+    revision = None
+    try:
+        revision = await db.scalar(text("SELECT version_num FROM alembic_version"))
+    except Exception:  # noqa: BLE001 - chưa migrate thì bảng không tồn tại
+        revision = None
+    return ReadyResponse(status="ok", database="ok", migrations=revision)

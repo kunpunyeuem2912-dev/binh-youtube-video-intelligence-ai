@@ -1,0 +1,144 @@
+"""Fixture dùng chung: DB test thật (PostgreSQL), migration và client HTTP."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+TEST_DB = os.environ.get("TEST_DB_NAME", "byvia_test")
+DB_HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1")
+DB_PORT = os.environ.get("TEST_DB_PORT", "5432")
+ADMIN_USER = os.environ.get("TEST_DB_ADMIN_USER", "postgres")
+ADMIN_PASSWORD = os.environ.get("TEST_DB_ADMIN_PASSWORD", "byvia")
+APP_DB_PASSWORD = os.environ.get("TEST_APP_DB_PASSWORD", "app_rw_dev_password")
+ADMIN_DSN = f"postgresql://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/postgres"
+
+os.environ.setdefault("APP_ENV", "test")
+os.environ["DATABASE_URL"] = f"postgresql+asyncpg://app_rw:{APP_DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+os.environ["MIGRATION_DATABASE_URL"] = (
+    f"postgresql+asyncpg://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}"
+)
+os.environ["APP_DB_PASSWORD"] = APP_DB_PASSWORD
+os.environ["SECRET_KEY"] = "test-secret-key-" + "a" * 48
+os.environ["OAUTH_TOKEN_ENC_KEY"] = base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
+os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"
+os.environ["STORAGE_BACKEND"] = "local"
+os.environ["EMAIL_BACKEND"] = "console"
+os.environ["LOG_LEVEL"] = "WARNING"
+
+TABLES = (
+    "agent_artifacts",
+    "agent_runs",
+    "analyses",
+    "audit_logs",
+    "background_jobs",
+    "channels",
+    "evidence_items",
+    "invitations",
+    "memberships",
+    "oauth_connections",
+    "refresh_tokens",
+    "reports",
+    "tenants",
+    "transcripts",
+    "usage_ledger",
+    "users",
+    "video_metrics_snapshots",
+    "videos",
+)
+
+
+async def _recreate_database() -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(ADMIN_DSN)
+    try:
+        await conn.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+            "WHERE datname = $1 AND pid <> pg_backend_pid()",
+            TEST_DB,
+        )
+        await conn.execute(f'DROP DATABASE IF EXISTS "{TEST_DB}"')
+        await conn.execute(f'CREATE DATABASE "{TEST_DB}"')
+    finally:
+        await conn.close()
+
+
+async def _truncate_all() -> None:
+    import asyncpg
+
+    conn = await asyncpg.connect(f"postgresql://{ADMIN_USER}:{ADMIN_PASSWORD}@{DB_HOST}:{DB_PORT}/{TEST_DB}")
+    try:
+        await conn.execute(f"TRUNCATE TABLE {', '.join(TABLES)} RESTART IDENTITY CASCADE")
+    finally:
+        await conn.close()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def prepare_database():
+    asyncio.run(_recreate_database())
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config(str(BACKEND / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND / "migrations"))
+    config.set_main_option("prepend_sys_path", str(BACKEND))
+    command.upgrade(config, "head")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def clean_state():
+    from app.core.rate_limit import rate_limiter
+
+    asyncio.run(_truncate_all())
+    rate_limiter.reset()
+    yield
+
+
+@pytest.fixture(autouse=True)
+async def fresh_engine():
+    from app.db.session import dispose_engine
+
+    await dispose_engine()
+    yield
+    await dispose_engine()
+
+
+@pytest.fixture
+async def client():
+    from app.main import app
+    from httpx import ASGITransport, AsyncClient
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as http:
+        yield http
+
+
+async def _register(client, email: str, password: str = "MatKhauRatManh123", workspace: str | None = None):
+    payload = {"email": email, "password": password}
+    if workspace:
+        payload["workspace_name"] = workspace
+    response = await client.post("/api/v1/auth/register", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+@pytest.fixture
+def register_user(client):
+    async def _inner(email: str, password: str = "MatKhauRatManh123", workspace: str | None = None):
+        return await _register(client, email, password, workspace)
+
+    return _inner
+
+
+def auth_header(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}

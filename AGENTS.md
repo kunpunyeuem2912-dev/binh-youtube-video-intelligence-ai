@@ -8,9 +8,11 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 
 ## 2. Trạng thái hiện tại
 
-- **Phase 0 hoàn thành và đã được chủ dự án xác nhận (2026-12-18)**: chỉ có tài liệu + skeleton thư mục, **chưa có mã nguồn chạy được**.
-- Không có `docker-compose.yml`, `package.json`, `requirements.txt` — sẽ tạo ở Phase 1/4.
-- Không tự ý triển khai 10 agent khi chưa được xác nhận sang Phase 1/3.
+- **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
+- Backend chạy thật: FastAPI + 18 bảng ORM + 2 migration (schema, RLS) + auth + tenancy/RBAC + lời mời + quota + worker job.
+- Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, 47 test xanh.
+- **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
+- Google OAuth để kết nối kênh YouTube (phục vụ YouTube Analytics) vẫn nằm trong kế hoạch P1/P2 — **không được xoá**.
 
 ## 3. Nguồn sự thật
 
@@ -48,6 +50,18 @@ python3 tools/check_docs_consistency.py
 - Không comment mô tả lại code; chỉ comment cho bất biến/ngữ nghĩa không hiển nhiên.
 - Chuỗi UI tiếng Việt tập trung ở `frontend/src/i18n/vi.ts`.
 
+## 5b. Bài học kỹ thuật bắt buộc nhớ (Phase 1)
+
+1. `SET LOCAL` (set_config với `is_local=true`) chỉ sống trong transaction. Sau khi transaction kết thúc, GUC trở thành
+   chuỗi rỗng `''` chứ không phải `NULL` → mọi policy phải dùng `nullif(current_setting(..., true), '')::uuid`.
+2. `INSERT ... RETURNING` chịu cả policy `SELECT`. Vì vậy không dùng ORM `RETURNING` cho `audit_logs` toàn cục
+   (`tenant_id IS NULL`): service audit sinh `id`/`created_at` phía client.
+3. Lỗi đăng nhập sai phải `await db.commit()` trước khi raise, nếu không bộ đếm sai mật khẩu/lockout bị rollback.
+4. Refresh token được tra cứu bằng GUC `app.refresh_token`; trước khi UPDATE thu hồi family phải `apply_rls(... tenant_id, user_id)`
+   vì `WITH CHECK` chỉ cho tenant hoặc user.
+5. Worker claim job theo từng tenant (không dùng role `BYPASSRLS` có thể đăng nhập).
+6. `email-validator` từ chối TLD đặc biệt (`.test`, `.local`) → test dùng `@example.com`.
+
 ## 6. Môi trường phát triển hiện tại
 
 | Công cụ | Trạng thái |
@@ -57,6 +71,8 @@ python3 tools/check_docs_consistency.py
 | Docker | 29.10.2 (daemon có sẵn) |
 | ffmpeg / ffprobe | **chưa cài** — phải thêm vào Dockerfile ở Phase 2 |
 | psql client | **chưa cài** — dùng `docker exec` vào container db |
+| PostgreSQL | 16.16 trong container Docker (cổng 5432), role `app_rw` + `postgres` |
+| Python venv | `.venv` ở gốc repo (fastapi, sqlalchemy, alembic, pytest, ruff) |
 | Git | shallow clone (`git rev-parse --is-shallow-repository` = true) |
 
 Ghi chú: `.gitignore` có `var/`, nên thư mục runtime `var/storage` không được commit; ứng dụng tự tạo khi chạy.
@@ -64,13 +80,27 @@ Ghi chú: `.gitignore` có `var/`, nên thư mục runtime `var/storage` không 
 ## 7. Lệnh thường dùng
 
 ```bash
-python3 tools/check_docs_consistency.py   # kiểm tra nhất quán tài liệu (Phase 0)
-git status --short                        # xem thay đổi
-# Phase 1+:
-# docker compose up --build
-# pytest tests -q
-# alembic upgrade head
-# ruff check . && mypy backend
+# Tài liệu
+python3 tools/check_docs_consistency.py
+
+# Chất lượng mã
+.venv/bin/ruff check backend tests
+.venv/bin/ruff format --check backend tests
+
+# Test (cần PostgreSQL; tạo DB byvia_test rồi migrate tự động)
+.venv/bin/python -m pytest
+TEST_DB_HOST=127.0.0.1 TEST_DB_ADMIN_PASSWORD=byvia .venv/bin/python -m pytest tests/isolation -q
+
+# Migration
+cd backend && MIGRATION_DATABASE_URL=postgresql+asyncpg://postgres:byvia@127.0.0.1:5432/byvia_dev \
+  APP_DB_PASSWORD=app_rw_dev_password ../.venv/bin/alembic -c alembic.ini upgrade head
+
+# Chạy app / worker
+cd backend && ../.venv/bin/uvicorn app.main:app --reload
+cd backend && ../.venv/bin/python -m app.worker --once
+
+# Toàn bộ stack
+docker compose up -d --build
 ```
 
 ## 8. Agent key chính thức (không đổi tên)
@@ -81,4 +111,6 @@ Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumb
 
 ## 9. Việc cần làm tiếp
 
-Xem `TASK_TRACKER.md`. Phase 1 bắt đầu từ `T1-01`. Trước khi bắt đầu, cần chủ dự án trả lời 6 câu hỏi mở ở `TASK_TRACKER.md` §4.
+Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,
+Google OAuth, AI gateway, video engine). Các việc kỹ thuật còn nợ: bật mypy/bandit/pip-audit/gitleaks trong CI,
+thay rate limiter in-process bằng Redis khi scale ngang.

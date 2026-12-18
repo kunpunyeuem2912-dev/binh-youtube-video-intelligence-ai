@@ -1,0 +1,84 @@
+"""Worker xử lý background_jobs theo tenant (FOR UPDATE SKIP LOCKED).
+
+Chạy: python -m app.worker [--once]
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import socket
+import sys
+from collections.abc import Awaitable, Callable
+
+from sqlalchemy import select
+
+from app.core.logging import configure_logging
+from app.db.session import session_scope
+from app.models.identity import Tenant
+from app.models.ops import BackgroundJob
+from app.services import jobs as jobs_service
+
+logger = logging.getLogger("app.worker")
+Handler = Callable[[object, BackgroundJob], Awaitable[None]]
+HANDLERS: dict[str, Handler] = {}
+
+
+def register_handler(kind: str, handler: Handler) -> None:
+    HANDLERS[kind] = handler
+
+
+async def active_tenant_ids() -> list:
+    async with session_scope() as db:
+        return list((await db.scalars(select(Tenant.id).where(Tenant.status == "active"))).all())
+
+
+async def process_tenant(tenant_id, worker_id: str, max_jobs: int = 100) -> int:
+    processed = 0
+    while processed < max_jobs:
+        async with session_scope(tenant_id=tenant_id) as db:
+            job = await jobs_service.claim_next_for_tenant(db, tenant_id=tenant_id, worker_id=worker_id)
+            if job is None:
+                return processed
+            handler = HANDLERS.get(job.kind)
+            try:
+                if handler is None:
+                    raise RuntimeError(f"no_handler:{job.kind}")
+                await handler(db, job)
+                await jobs_service.mark_succeeded(db, job)
+            except Exception as exc:  # noqa: BLE001 - job lỗi không được làm chết worker
+                await jobs_service.mark_failed(db, job, f"{type(exc).__name__}: {exc}")
+                logger.warning("job.failed", extra={"tenant_id": str(tenant_id)})
+            processed += 1
+    return processed
+
+
+async def run_once(worker_id: str | None = None) -> int:
+    worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
+    total = 0
+    for tenant_id in await active_tenant_ids():
+        total += await process_tenant(tenant_id, worker_id)
+    return total
+
+
+async def main_loop(interval_seconds: int = 5) -> None:
+    configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
+    worker_id = f"{socket.gethostname()}:{os.getpid()}"
+    logger.info("worker.started", extra={"user_id": worker_id})
+    while True:
+        try:
+            processed = await run_once(worker_id)
+            if processed:
+                logger.info("worker.batch", extra={"status": processed})
+        except Exception:
+            logger.exception("worker.loop_error")
+        await asyncio.sleep(interval_seconds)
+
+
+if __name__ == "__main__":
+    if "--once" in sys.argv:
+        configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
+        print(asyncio.run(run_once()))
+    else:
+        asyncio.run(main_loop())
