@@ -1,0 +1,109 @@
+# TASK TRACKER — BÌNH YOUTUBE VIDEO INTELLIGENCE AI
+
+> Cập nhật lần cuối: 2026-12-18 · Phase hiện tại: **P0 hoàn thành (đã xác nhận), chưa bắt đầu P1**
+> Trạng thái hợp lệ: `todo`, `in_progress`, `done`, `blocked`
+
+## 1. Tổng hợp theo phase
+
+| Phase | Tổng task | done | in_progress | todo | blocked |
+|---|---|---|---|---|---|
+| P0 | 9 | 9 | 0 | 0 | 0 |
+| P1 | 11 | 0 | 0 | 11 | 0 |
+| P2 | 8 | 0 | 0 | 8 | 0 |
+| P3 | 7 | 0 | 0 | 7 | 0 |
+| P4 | 8 | 0 | 0 | 8 | 0 |
+| P5 | 6 | 0 | 0 | 6 | 0 |
+| P6 | 6 | 0 | 0 | 6 | 0 |
+| P7 | 5 | 0 | 0 | 5 | 0 |
+| **Tổng** | **60** | **9** | **0** | **51** | **0** |
+
+## 2. Danh sách task
+
+| ID | Task | Phase | Status | Phụ thuộc | Ghi chú |
+|---|---|---|---|---|---|
+| T0-01 | Kiểm tra repository, git, toolchain (python/node/docker/ffmpeg/psql) | P0 | done | - | Repo chỉ có README + .gitignore; thiếu ffmpeg, psql |
+| T0-02 | Viết `SYSTEM_ARCHITECTURE.md` | P0 | done | T0-01 | 11 agent, 7 ADR, giới hạn free tier |
+| T0-03 | Viết `DATABASE_SCHEMA.md` | P0 | done | T0-02 | 18 bảng, 12 enum, RLS 16 bảng |
+| T0-04 | Viết `API_SPECIFICATION.md` | P0 | done | T0-03 | 48 endpoint, ma trận phân quyền |
+| T0-05 | Viết `SECURITY_PLAN.md` | P0 | done | T0-02 | 46 biến môi trường, runbook |
+| T0-06 | Viết `DEVELOPMENT_PLAN.md` + `TASK_TRACKER.md` | P0 | done | T0-02 | 8 phase, exit gate |
+| T0-07 | Tạo cấu trúc thư mục + `.env.example` + `AGENTS.md` | P0 | done | T0-02 | Có README con trong mỗi thư mục |
+| T0-08 | Cập nhật `README.md` (giữ nội dung gốc) | P0 | done | T0-06 | Thêm giới hạn, chi phí, quickstart |
+| T0-09 | Viết `tools/check_docs_consistency.py` và chạy xanh | P0 | done | T0-03, T0-04, T0-05 | 8 nhóm kiểm tra |
+| T1-01 | Khởi tạo `backend/` (FastAPI app, settings, logging, error handler) | P1 | todo | T0-09 | pydantic-settings, fail-fast production |
+| T1-02 | SQLAlchemy models 18 bảng + Alembic `0001_initial` | P1 | todo | T1-01 | Khớp `DATABASE_SCHEMA.md` |
+| T1-03 | Migration `0002_rls`: bật RLS, policy, role `app_rw` | P1 | todo | T1-02 | `FORCE ROW LEVEL SECURITY` |
+| T1-04 | Auth: register/login/refresh rotation/reuse detection/logout | P1 | todo | T1-02 | Argon2id, JWT 15m, cookie httpOnly |
+| T1-05 | Auth: forgot/reset password + audit log | P1 | todo | T1-04 | Token một lần, TTL 30m |
+| T1-06 | Tenancy middleware + `require_role` + repository pattern | P1 | todo | T1-03 | `tenant_id` chỉ từ JWT |
+| T1-07 | Rate limit + quota guard + `usage_ledger` service | P1 | todo | T1-06 | In-process, thay Redis sau |
+| T1-08 | Worker `background_jobs` với `FOR UPDATE SKIP LOCKED` | P1 | todo | T1-02 | `JOB_EXECUTOR=worker` |
+| T1-09 | Docker Compose (db/api/worker) + CI GitHub Actions | P1 | todo | T1-01 | ruff, mypy, bandit, pip-audit, gitleaks |
+| T1-10 | Test: 4 isolation tenant + RLS trực tiếp + auth flow | P1 | todo | T1-03, T1-04 | Bắt buộc xanh trước P2 |
+| T1-11 | Chấp nhận lời mời (AUTH-10): token, kiểm tra email khớp, tạo membership | P1 | todo | T1-06 | Token hash một lần, TTL 7 ngày |
+| T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
+| T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
+| T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
+| T2-04 | `ai_gateway/` interface + `GeminiProvider` + `MockProvider` | P2 | todo | T1-01 | JSON-schema validate, retry |
+| T2-05 | Đếm token + quota vào `usage_ledger`, guard budget | P2 | todo | T2-04 | Chặn trước khi gọi |
+| T2-06 | `video_engine/` URL parser allowlist + transcript parser | P2 | todo | T1-01 | Chống SSRF |
+| T2-07 | `video_engine/` FFmpeg wrapper (chỉ media upload) | P2 | todo | T2-06 | Loudness, scene detect |
+| T2-08 | Fixture mock (3 video, 1 kênh) + integration test offline | P2 | todo | T2-01, T2-04 | Không cần API key |
+| T3-01 | `agents/registry.py` 11 entry + contract Pydantic | P3 | todo | T2-04 | Khớp enum `agent_key` |
+| T3-02 | `agents/director.py`: plan, dispatch theo `depends_on`, budget | P3 | todo | T3-01 | Lưu `analyses.plan` |
+| T3-03 | Validation gate 4 cổng (schema/evidence/consistency/policy) | P3 | todo | T3-02 | Hạ cấp hoặc loại finding sai |
+| T3-04 | Agent `video_intelligence` + prompt v1 | P3 | todo | T3-03 | Có evidence bắt buộc |
+| T3-05 | Agent `hook_analyst` + `viral_title` + `seo_specialist` | P3 | todo | T3-04 | Không bịa CTR |
+| T3-06 | SSE `/analyses/{id}/events` + lưu `agent_runs` | P3 | todo | T3-02 | Heartbeat 15s |
+| T3-07 | Test: mock E2E, evidence thiếu, optional agent fail → partial | P3 | todo | T3-05 | Khẳng định `unavailable` |
+| T4-01 | Khởi tạo `frontend/` (Vite, TS, Tailwind, design token, layout) | P4 | todo | T3-06 | Mobile-first |
+| T4-02 | Auth pages + AuthProvider (token trong memory, refresh 1 lần) | P4 | todo | T4-01 | Không localStorage |
+| T4-03 | Dashboard (usage, analysis gần đây, CTA) | P4 | todo | T4-02 | Banner mock |
+| T4-04 | Video Analysis Studio (nhập URL, chọn mode, tiến trình SSE) | P4 | todo | T4-02 | Hiển thị `X-Data-Mode` |
+| T4-05 | Trang chi tiết analysis (timeline agent, findings, evidence) | P4 | todo | T4-04 | Evidence click được |
+| T4-06 | Lịch sử phân tích + filter + phân trang | P4 | todo | T4-03 | |
+| T4-07 | i18n tiếng Việt mặc định + chuỗi tập trung | P4 | todo | T4-01 | |
+| T4-08 | Responsive QA 375/768/1024/1440 + a11y cơ bản | P4 | todo | T4-05 | Lighthouse a11y ≥ 90 |
+| T5-01 | Agent `thumbnail_expert` (vision, feature flag) | P5 | todo | T3-07 | `FEATURE_THUMBNAIL_VISION` |
+| T5-02 | Agent `cta_engagement` + `content_strategist` | P5 | todo | T3-07 | Tổng hợp cuối |
+| T5-03 | Agent Center (11 agent, capability, lần chạy, token) | P5 | todo | T4-03 | |
+| T5-04 | Report Center: tạo/xem report, export markdown/json | P5 | todo | T4-05 | Watermark mock |
+| T5-05 | Xoá analysis (ANL-09, cascade) + xoá report file | P5 | todo | T5-04 | Chặn khi đang chạy, `409 ANALYSIS_RUNNING` |
+| T5-06 | Test: report watermark, export round-trip, cascade delete | P5 | todo | T5-05 | |
+| T6-01 | OAuth flow UI + trang quản lý kết nối Google (kể cả ngắt kết nối AUTH-11) | P6 | todo | T5-01 | Scope tối thiểu |
+| T6-02 | Mode `channel_owned`: sync kênh + snapshot định kỳ | P6 | todo | T6-01 | Tôn trọng quota |
+| T6-03 | Agent `retention_analyst` + `analytics_detective` | P6 | todo | T6-02 | Chỉ dữ liệu thật |
+| T6-04 | Agent `competitor_intelligence` + mode `competitor` | P6 | todo | T6-02 | Chỉ metric công khai |
+| T6-05 | Trang so sánh đối thủ (2–5 kênh) | P6 | todo | T6-04 | Không field doanh thu |
+| T6-06 | Export PDF (thư viện mã nguồn mở, chạy CPU) | P6 | todo | T5-04 | Trả `501 FEATURE_DISABLED` trước Phase 6 |
+| T7-01 | Load test k6/locust endpoint đọc + SSE | P7 | todo | T6-06 | |
+| T7-02 | Backup/restore Postgres + script migrate production | P7 | todo | T6-06 | Phải restore thử trên môi trường sạch |
+| T7-03 | Observability: log JSON, metric, alert ngưỡng quota | P7 | todo | T7-01 | |
+| T7-04 | Runbook deploy 0đ (Docker Compose / free tier) | P7 | todo | T7-02 | < 30 phút từ README |
+| T7-05 | Rà soát checklist bảo mật §15 + pen-test nội bộ | P7 | todo | T7-04 | 100% checklist |
+
+## 3. Nhật ký phase
+
+| Ngày | Phase | Sự kiện |
+|---|---|---|
+| 2026-12-18 | P0 | Khởi tạo tài liệu kiến trúc, schema, API, bảo mật, kế hoạch; tạo skeleton thư mục; script kiểm tra nhất quán chạy xanh |
+| 2026-12-18 | P0 | Rà soát toàn bộ: bổ sung bảng `refresh_tokens` (18 bảng), endpoint ANL-09/AUTH-11 (48 endpoint), sửa audit_logs FK, chuẩn hoá cách ly 3 lớp, thêm `TRUSTED_PROXY` |
+| 2026-12-18 | P0 | Chủ dự án xác nhận hoàn thành Phase 0 |
+| - | P1 | Chưa bắt đầu, đang chờ xác nhận |
+
+## 4. Câu hỏi mở cần quyết định trước Phase 1
+
+| # | Câu hỏi | Đề xuất mặc định |
+|---|---|---|
+| Q1 | Triển khai thử trên VPS riêng hay chỉ Docker Compose local? | Docker Compose local trước, VPS ở P7 |
+| Q2 | Có cần xác thực email thật (SMTP) ở Phase 1 không? | Không bắt buộc: log link ra console ở dev, cấu hình SMTP ở P7 |
+| Q3 | Có cần đăng nhập Google (OIDC) cho tài khoản người dùng, ngoài OAuth YouTube? | Để P6, Phase 1 chỉ email/mật khẩu |
+| Q4 | Có cần PDF export ngay từ P5? | Không, P6 |
+| Q5 | Ngôn ngữ thứ hai cho UI (English)? | Chưa, kiến trúc i18n sẵn sàng |
+| Q6 | Tên miền và tên thương hiệu chính thức? | Dùng tạm "Bình YouTube Intelligence" |
+
+## 5. Quy ước cập nhật
+
+- Mỗi PR phải cập nhật đúng một dòng task tương ứng (hoặc thêm task mới).
+- Task bị chặn phải ghi lý do vào cột `Ghi chú` và đổi status thành `blocked`.
+- Không đánh `done` khi CI đỏ hoặc tài liệu chưa cập nhật.
