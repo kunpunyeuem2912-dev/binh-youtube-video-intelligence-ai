@@ -38,7 +38,7 @@ Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND
 
 `503 STORAGE_UNAVAILABLE`: bản ghi báo cáo tồn tại nhưng nội dung không đọc được từ kho lưu trữ (file bị xoá, volume chưa gắn). API **không** trả `markdown` rỗng vì như vậy là báo cáo giả hoàn chỉnh.
 
-Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL_ALREADY_EXISTS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `LAST_OWNER`, `INVITATION_NOT_FOUND`, `INVITATION_EMAIL_MISMATCH`, `INVITATION_EXPIRED`, `OAUTH_CONNECTION_REQUIRED`, `OAUTH_STATE_INVALID`, `INVALID_YOUTUBE_URL`, `VIDEO_NOT_FOUND_OR_PRIVATE`, `UPLOAD_TOO_LARGE`, `UNSUPPORTED_TRANSCRIPT_FORMAT`, `ANALYSIS_RUNNING`, `ACCOUNT_DISABLED`, `TENANT_SUSPENDED`, `TOKEN_STALE`, `MEMBERSHIP_INACTIVE`, `ROLE_NOT_INVITABLE`, `INVITATION_NOT_PENDING`, `REFRESH_TOKEN_REUSE`, `REFRESH_TOKEN_EXPIRED`.
+Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL_ALREADY_EXISTS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `LAST_OWNER`, `INVITATION_NOT_FOUND`, `INVITATION_EMAIL_MISMATCH`, `INVITATION_EXPIRED`, `OAUTH_CONNECTION_REQUIRED`, `OAUTH_STATE_INVALID`, `INVALID_YOUTUBE_URL`, `VIDEO_NOT_FOUND_OR_PRIVATE`, `UPLOAD_TOO_LARGE`, `UNSUPPORTED_TRANSCRIPT_FORMAT`, `ANALYSIS_RUNNING`, `ANALYSIS_STALE`, `ACCOUNT_DISABLED`, `TENANT_SUSPENDED`, `TOKEN_STALE`, `MEMBERSHIP_INACTIVE`, `ROLE_NOT_INVITABLE`, `INVITATION_NOT_PENDING`, `REFRESH_TOKEN_REUSE`, `REFRESH_TOKEN_EXPIRED`.
 
 ### 1.4 Header phản hồi
 
@@ -223,6 +223,14 @@ data: {"analysis_id":"uuid","partial":false}
 ```
 
 Heartbeat `: ping` mỗi 15s. Đóng stream khi analysis ở trạng thái cuối. Client reconnect bằng `Last-Event-ID`.
+
+### 3.6b ANL-05 `GET /analyses/{analysis_id}/runs`
+
+Mỗi phần tử: `{id, agent_key, step_no, status, attempt, resumed, skip_reason, error_code, error_message,
+tokens_in, tokens_out, duration_ms, started_at, finished_at}`.
+
+`resumed=true` nghĩa là bước được lấy lại từ checkpoint của lần chạy trước (job `analysis.run` bị thử lại):
+không gọi lại LLM, `tokens_in/tokens_out = 0`, và không tạo artifact mới.
 
 ### 3.7 ANL-08 `GET /analyses/{analysis_id}/artifacts`
 

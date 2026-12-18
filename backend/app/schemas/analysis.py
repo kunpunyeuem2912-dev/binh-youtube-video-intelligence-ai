@@ -70,6 +70,7 @@ class AgentRunOut(ORMModel):
     step_no: int
     status: str
     attempt: int
+    resumed: bool = False
     skip_reason: str | None
     error_code: str | None
     error_message: str | None

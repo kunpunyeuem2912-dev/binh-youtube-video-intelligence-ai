@@ -11,13 +11,16 @@ import os
 import socket
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
+from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import ROLE_WORKER, get_engine, session_scope, verify_runtime_role
 from app.jobs.registry import get_handler, load_handlers
 from app.models.ops import BackgroundJob
+from app.services import analyses as analyses_service
 from app.services import jobs as jobs_service
 
 logger = logging.getLogger("app.worker")
@@ -28,6 +31,24 @@ async def tenants_with_due_jobs() -> list:
     async with session_scope(role=ROLE_WORKER) as db:
         rows = await db.execute(text("SELECT tenant_id FROM worker_tenant_ids_with_jobs()"))
         return list(rows.scalars().all())
+
+
+async def tenants_with_stale_work(stale_minutes: int) -> list:
+    """Tenant có analysis/job chạy quá lâu — worker không đọc trực tiếp bảng của tenant."""
+    if stale_minutes <= 0:
+        return []
+    cutoff = datetime.now(UTC) - timedelta(minutes=stale_minutes)
+    async with session_scope(role=ROLE_WORKER) as db:
+        rows = await db.execute(
+            text("SELECT tenant_id FROM worker_tenant_ids_with_stale_work(:cutoff)"),
+            {"cutoff": cutoff},
+        )
+        return list(rows.scalars().all())
+
+
+async def sweep_tenant(tenant_id: uuid.UUID) -> dict[str, int]:
+    async with session_scope(worker_tenant=tenant_id, role=ROLE_WORKER) as db:
+        return await analyses_service.sweep_stale_analyses(db, tenant_id=tenant_id, settings=get_settings())
 
 
 async def process_tenant(tenant_id: uuid.UUID, worker_id: str, max_jobs: int = 100) -> int:
@@ -69,8 +90,16 @@ async def process_tenant(tenant_id: uuid.UUID, worker_id: str, max_jobs: int = 1
 async def run_once(worker_id: str | None = None) -> int:
     load_handlers()
     worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
+    stale_minutes = get_settings().ANALYSIS_STALE_MINUTES
+    due_tenants = await tenants_with_due_jobs()
+    stale_tenants = await tenants_with_stale_work(stale_minutes)
+    for tenant_id in stale_tenants:
+        await sweep_tenant(tenant_id)
+
     total = 0
-    for tenant_id in await tenants_with_due_jobs():
+    for tenant_id in due_tenants:
+        if tenant_id not in stale_tenants:
+            await sweep_tenant(tenant_id)
         total += await process_tenant(tenant_id, worker_id)
     return total
 

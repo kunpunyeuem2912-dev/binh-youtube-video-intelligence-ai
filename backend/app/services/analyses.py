@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -10,13 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, ValidationAppError
-from app.db.base import AnalysisMode, AnalysisStatus, DataMode
+from app.db.base import AnalysisMode, AnalysisStatus, DataMode, JobStatus
 from app.models.analysis import AgentArtifact, AgentRun, Analysis, EvidenceItem, Report
 from app.models.ops import BackgroundJob
 from app.schemas.analysis import AnalysisCreate
 from app.services import jobs as jobs_service
 
+logger = logging.getLogger("app.analyses")
+
 ANALYSIS_JOB_KIND = "analysis.run"
+ACTIVE_ANALYSIS_STATUSES = (
+    AnalysisStatus.PLANNING.value,
+    AnalysisStatus.RUNNING.value,
+    AnalysisStatus.SYNTHESIZING.value,
+)
 
 
 def resolve_data_mode(payload: AnalysisCreate, settings: Settings) -> str:
@@ -140,6 +149,67 @@ async def get_detail(db: AsyncSession, *, tenant_id: uuid.UUID, analysis_id: uui
     }
 
 
+async def sweep_stale_analyses(
+    db: AsyncSession, *, tenant_id: uuid.UUID, settings: Settings
+) -> dict[str, int]:
+    """Đánh dấu thất bại các analysis/job không có tiến triển (T4-R4).
+
+    Chỉ dùng dữ liệu thật trong DB: analysis ở trạng thái đang chạy mà `updated_at` cũ hơn
+    `ANALYSIS_STALE_MINUTES`, và job `running` bị bỏ quên (`locked_at` cũ). Trả về số bản ghi đã dọn.
+    """
+    if settings.ANALYSIS_STALE_MINUTES <= 0:
+        return {"analyses": 0, "jobs": 0}
+    cutoff = datetime.now(UTC) - timedelta(minutes=settings.ANALYSIS_STALE_MINUTES)
+
+    stale = (
+        await db.scalars(
+            select(Analysis).where(
+                Analysis.tenant_id == tenant_id,
+                Analysis.status.in_(ACTIVE_ANALYSIS_STATUSES),
+                Analysis.updated_at < cutoff,
+            )
+        )
+    ).all()
+    now = datetime.now(UTC)
+    for analysis in stale:
+        analysis.status = AnalysisStatus.FAILED.value
+        analysis.error_code = "ANALYSIS_STALE"
+        analysis.error_message = (
+            f"Không có tiến triển trong {settings.ANALYSIS_STALE_MINUTES} phút. "
+            "Đánh dấu thất bại để có thể tạo phân tích mới."
+        )
+        analysis.finished_at = now
+
+    conditions = [
+        BackgroundJob.tenant_id == tenant_id,
+        BackgroundJob.status == JobStatus.RUNNING.value,
+        BackgroundJob.locked_at < cutoff,
+    ]
+    if stale:
+        conditions.append(
+            BackgroundJob.payload["analysis_id"].astext.in_([str(item.id) for item in stale])
+            | BackgroundJob.payload["analysis_id"].is_(None)
+        )
+    orphan_jobs = (await db.scalars(select(BackgroundJob).where(*conditions))).all()
+    for job in orphan_jobs:
+        job.status = JobStatus.FAILED.value
+        job.last_error = "ANALYSIS_STALE: job bị bỏ quên, không có tiến triển"
+        job.locked_at = None
+    await db.flush()
+
+    if stale or orphan_jobs:
+        logger.warning(
+            "analyses.swept",
+            extra={
+                "tenant_id": str(tenant_id),
+                "analyses": len(stale),
+                "jobs": len(orphan_jobs),
+                "cutoff_minutes": settings.ANALYSIS_STALE_MINUTES,
+            },
+        )
+    return {"analyses": len(stale), "jobs": len(orphan_jobs)}
+
+
 async def get_report(db: AsyncSession, *, tenant_id: uuid.UUID, analysis_id: uuid.UUID) -> Report:
     report = await db.scalar(
         select(Report)
@@ -170,4 +240,5 @@ __all__ = [
     "get_report",
     "list_analyses",
     "resolve_data_mode",
+    "sweep_stale_analyses",
 ]

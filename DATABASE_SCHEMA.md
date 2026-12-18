@@ -230,6 +230,7 @@ CHECK: mode `competitor` yêu cầu `competitor_channel_ids` không rỗng; mode
 | step_no | smallint | NOT NULL | Thứ tự trong plan |
 | status | agent_run_status | NOT NULL DEFAULT 'pending' | |
 | attempt | smallint | NOT NULL DEFAULT 1 | |
+| resumed | boolean | NOT NULL DEFAULT false | `true` khi bước lấy lại từ checkpoint của lần chạy trước |
 | skip_reason | varchar(64) | NULL | Ví dụ `no_analytics_scope` |
 | error_code | varchar(64) | NULL | |
 | error_message | text | NULL | |
@@ -240,7 +241,8 @@ CHECK: mode `competitor` yêu cầu `competitor_channel_ids` không rỗng; mode
 | finished_at | timestamptz | NULL | |
 | created_at | timestamptz | NOT NULL DEFAULT now() | |
 
-Constraints: `UNIQUE (analysis_id, step_no, attempt)`. Index: `idx_agent_runs_analysis (analysis_id)`.
+Constraints: `UNIQUE (analysis_id, step_no, attempt)`. Index: `idx_agent_runs_analysis (analysis_id)`,
+`idx_agent_runs_step_status (analysis_id, step_no, status)` (tra checkpoint khi job thử lại).
 
 ### 3.11 `agent_artifacts`
 
@@ -448,6 +450,7 @@ Quy tắc vận hành:
 - `app_rw`/`app_auth`/`app_worker` **không** có `BYPASSRLS`. `app_migrator` sở hữu schema (DDL); từ `0005` mọi bảng
   tenant `FORCE ROW LEVEL SECURITY` nên role này **cũng** bị policy chặn khi đọc dữ liệu (trước `0005` chủ bảng bỏ qua RLS).
   Chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
+  Từ `0009`, `app_definer` có thêm `SELECT` trên `analyses` (chỉ để `worker_tenant_ids_with_stale_work` đếm tenant kẹt).
 - Role ứng dụng **không** có `CREATE` trên schema `public` hay trên database (`0005`), nên không tạo được hàm/bảng
   trùng tên để che hàm policy.
 - Mỗi transaction: `SET LOCAL` bốn biến `app.user_id`, `app.tenant_id`, `app.identity_exp`, `app.identity_sig`
@@ -543,7 +546,9 @@ không có đường đọc hàng loạt.
 | `0005_force_rls` | `FORCE ROW LEVEL SECURITY` cho toàn bộ 18 bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng |
 | `0006_identity_signing` | Ký HMAC identity context (`app.identity_*`, `app.worker_*`), bảng `app_rls_secret`, xoá nhánh worker đọc mọi tenant, siết thuộc tính role |
 | `0007_harden_tenants_visibility` | `tenants_self_select/update` đòi membership (đóng R-3); ngoại lệ có kiểm soát: tenant rỗng lúc đăng ký, lời mời đang chờ |
-| `0008_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0008_resume_and_stale_sweep` | `agent_runs.resumed` + index `idx_agent_runs_step_status`; hàm `worker_tenant_ids_with_stale_work(cutoff)` (`SECURITY DEFINER`, chủ `app_definer`, `EXECUTE` cho `app_worker`) để worker tìm tenant có analysis/job kẹt |
+| `0009_definer_analyses_select` | `GRANT SELECT ON analyses TO app_definer` — hàm phát hiện việc kẹt cần đọc `analyses`; hàm chỉ trả `tenant_id` |
+| `0010_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
 Alembic: `backend/migrations/`, URL đọc từ `MIGRATION_DATABASE_URL` (không hardcode, không fallback sang `DATABASE_URL`
 của ứng dụng — `backend/migrations/env.py`).

@@ -103,6 +103,9 @@ function RunRow({ run }: { run: AgentRun }) {
       <span className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
         <StatusPill status={run.status} />
         <span>{vi.analysis.attempt}: {run.attempt}</span>
+        {run.resumed ? (
+          <span className="rounded bg-sky-100 px-1.5 py-0.5 text-sky-700">{vi.analysis.resumed}</span>
+        ) : null}
         {run.duration_ms ? <span>· {run.duration_ms} ms</span> : null}
         {run.error_code ? <span className="text-rose-600">· {run.error_code}</span> : null}
         {run.skip_reason ? <span>· {vi.analysis.skippedReason}: {run.skip_reason}</span> : null}

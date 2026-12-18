@@ -88,6 +88,7 @@ export const vi = {
     attempt: "Lần thử",
     error: "Lỗi",
     skippedReason: "Lý do bỏ qua",
+    resumed: "Dùng lại checkpoint",
     partial: "Phân tích một phần: một số agent lỗi hoặc bị bỏ qua.",
     viewReport: "Xem báo cáo",
     cancel: "Huỷ phân tích",

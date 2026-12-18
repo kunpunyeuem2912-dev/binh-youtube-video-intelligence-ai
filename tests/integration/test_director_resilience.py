@@ -195,3 +195,64 @@ async def test_rerun_after_failure_continues_attempt_numbering(client) -> None:
     assert attempts_after > attempts_before
     keys = {(run["agent_key"], run["step_no"], run["attempt"]) for run in runs}
     assert len(keys) == len(runs), "attempt bị trùng giữa các lần chạy"
+
+
+async def test_rerun_resumes_succeeded_steps_without_calling_llm(client) -> None:
+    """T4-R3: chạy lại sau lỗi dùng checkpoint — không gọi lại LLM, không nhân đôi artifact."""
+    token, tenant_id, analysis_id = await _create_analysis(client, "checkpoint@example.com")
+
+    class PerAgentGateway:
+        provider = "mock"
+        model = "mock-v1"
+
+        def __init__(self, agent: BaseAgent, ctx: AgentContext, *, fail: bool) -> None:
+            self._inner = MockGateway(lambda seed: agent.mock_payload(ctx))
+            self.fail = fail
+            self.calls = 0
+
+        async def generate_json(self, request: LLMRequest) -> LLMResponse:
+            self.calls += 1
+            if self.fail:
+                raise GatewayError("hỏng có chủ đích", code="AI_TIMEOUT", retryable=True)
+            return await self._inner.generate_json(request)
+
+    first_gateways: dict[str, PerAgentGateway] = {}
+
+    def first_factory(agent: BaseAgent, ctx: AgentContext):
+        gateway = PerAgentGateway(agent, ctx, fail=agent.spec.key == "retention_analyst")
+        first_gateways[agent.spec.key] = gateway
+        return gateway
+
+    first = await _run_director(
+        tenant_id, analysis_id, MasterDirector(get_settings(), gateway_factory=first_factory)
+    )
+    assert "retention_analyst" in first.agents_failed
+    assert {"video_intelligence", "hook_analyst"} <= set(first.agents_succeeded)
+
+    second_gateways: dict[str, PerAgentGateway] = {}
+
+    def second_factory(agent: BaseAgent, ctx: AgentContext):
+        gateway = PerAgentGateway(agent, ctx, fail=False)
+        second_gateways[agent.spec.key] = gateway
+        return gateway
+
+    second = await _run_director(
+        tenant_id, analysis_id, MasterDirector(get_settings(), gateway_factory=second_factory)
+    )
+    assert second.status == "completed"
+    assert second.partial is False
+    assert len(second.agents_succeeded) == 10
+
+    for key in first.agents_succeeded:
+        assert key not in second_gateways, f"bước {key} đã xong không được tạo gateway/gọi LLM"
+    assert second_gateways["retention_analyst"].calls == 1
+
+    runs = await _runs(client, token, analysis_id)
+    resumed = {run["agent_key"] for run in runs if run["resumed"]}
+    assert resumed == set(first.agents_succeeded)
+
+    detail = await client.get(f"/api/v1/analyses/{analysis_id}", headers=auth_header(token))
+    artifacts = detail.json()["artifacts"]
+    keys = [artifact["agent_key"] for artifact in artifacts]
+    assert len(keys) == 10 and len(set(keys)) == 10, "checkpoint không được tạo artifact trùng"
+    assert detail.json()["analysis"]["status"] == "completed"

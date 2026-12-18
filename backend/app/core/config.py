@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     AI_RPM_LIMIT: int = 10
     AI_MONTHLY_TOKEN_BUDGET: int = 2_000_000
     YOUTUBE_API_KEY: str = ""
+    ANALYSIS_STALE_MINUTES: int = 30
 
     FEATURE_MOCK_MODE: bool = True
     FEATURE_CHANNEL_ANALYTICS: bool = True

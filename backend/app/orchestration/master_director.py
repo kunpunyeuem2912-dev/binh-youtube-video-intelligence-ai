@@ -205,6 +205,12 @@ class MasterDirector:
                 results[spec.key] = outcomes[-1]
                 continue
 
+            reused = await self._reuse_completed_step(db, analysis, step, spec)
+            if reused is not None:
+                results[spec.key] = reused
+                outcomes.append(reused)
+                continue
+
             outcome, fatal = await self._run_step(db, analysis, step, spec, ctx, results)
             results[spec.key] = outcome
             outcomes.append(outcome)
@@ -366,18 +372,21 @@ class MasterDirector:
                 return True
         return False
 
-    async def _start_run(
-        self, db: AsyncSession, analysis: Analysis, step: dict[str, Any], attempt: int
-    ) -> AgentRun:
-        # Job có thể được thử lại sau khi lỗi: đánh số attempt tiếp nối dữ liệu đã ghi
-        # thay vì đâm vào unique (analysis_id, step_no, attempt).
+    @staticmethod
+    async def _next_attempt(db: AsyncSession, analysis: Analysis, step: dict[str, Any]) -> int:
+        """Số attempt kế tiếp, nối tiếp dữ liệu đã ghi của các lần chạy trước."""
         previous = await db.scalar(
             select(func.max(AgentRun.attempt)).where(
                 AgentRun.analysis_id == analysis.id,
                 AgentRun.step_no == step["step_no"],
             )
         )
-        attempt = max(attempt, int(previous or 0) + 1)
+        return int(previous or 0) + 1
+
+    async def _start_run(
+        self, db: AsyncSession, analysis: Analysis, step: dict[str, Any], attempt: int
+    ) -> AgentRun:
+        attempt = max(attempt, await self._next_attempt(db, analysis, step))
         run = AgentRun(
             tenant_id=analysis.tenant_id,
             analysis_id=analysis.id,
@@ -478,6 +487,59 @@ class MasterDirector:
         return StepResult(
             spec.key, AgentRunStatus.FAILED.value, error_code=str(code)
         ), code == "AI_NOT_CONFIGURED"
+
+    async def _reuse_completed_step(
+        self, db: AsyncSession, analysis: Analysis, step: dict[str, Any], spec: AgentSpec
+    ) -> StepResult | None:
+        """Dùng lại kết quả agent đã thành công trước đó (job `analysis.run` bị thử lại).
+
+        Không gọi lại LLM, không tạo artifact trùng; vẫn ghi một `agent_runs` mới với
+        `resumed=True` để giữ dấu vết kiểm toán và số attempt liên tục.
+        """
+        previous = await db.scalar(
+            select(AgentRun)
+            .where(
+                AgentRun.analysis_id == analysis.id,
+                AgentRun.step_no == step["step_no"],
+                AgentRun.status == AgentRunStatus.SUCCEEDED.value,
+            )
+            .order_by(AgentRun.finished_at.desc())
+            .limit(1)
+        )
+        if previous is None:
+            return None
+        artifact = await db.scalar(select(AgentArtifact).where(AgentArtifact.agent_run_id == previous.id))
+        if artifact is None:
+            return None
+
+        now = datetime.now(UTC)
+        db.add(
+            AgentRun(
+                tenant_id=analysis.tenant_id,
+                analysis_id=analysis.id,
+                agent_key=spec.key,
+                step_no=step["step_no"],
+                attempt=await self._next_attempt(db, analysis, step),
+                status=AgentRunStatus.SUCCEEDED.value,
+                resumed=True,
+                tokens_in=0,
+                tokens_out=0,
+                duration_ms=0,
+                started_at=now,
+                finished_at=now,
+            )
+        )
+        await db.flush()
+        logger.info(
+            "director.step_resumed",
+            extra={"analysis_id": str(analysis.id), "agent_key": spec.key},
+        )
+        return StepResult(
+            spec.key,
+            AgentRunStatus.SUCCEEDED.value,
+            summary=str(artifact.payload.get("summary", "")),
+            confidence=float(artifact.confidence_avg or 0.0),
+        )
 
     @staticmethod
     async def _finish_failed(

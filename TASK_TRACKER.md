@@ -336,6 +336,55 @@ Bằng chứng: `/health` → `migrations: 0007`; phân tích mock qua API conta
 |---|---|---|---|---|---|
 | T4-R1 | Storage local dùng volume chung: chạy nhiều bản API/worker trên nhiều máy sẽ không thấy file của nhau | Trung bình | Chuyển `STORAGE_BACKEND=s3` (MinIO/Backblaze free tier) trước khi scale ngang | Phase 5 | ⬜ theo dõi |
 | T4-R2 | Báo cáo nằm ngoài DB nên backup DB không đủ để khôi phục | Trung bình | Backup volume storage cùng lịch DB, hoặc dùng S3 có versioning | Trước production | ⬜ theo dõi |
-| T4-R3 | Job thử lại chạy lại toàn bộ pipeline, tốn token/quota nếu agent đã xong trước đó | Trung bình | Ghi checkpoint theo step và bỏ qua step đã `succeeded` khi resume | Phase 5 | ⬜ theo dõi |
-| T4-R4 | `analysis` chỉ chuyển `failed` khi handler bắt được exception; lỗi ở tầng process (OOM/kill) vẫn để trạng thái `running` | Thấp | Thêm sweeper dọn analysis `running` quá `ANALYSIS_STALE_MINUTES` | Phase 5 | ⬜ theo dõi |
+| T4-R3 | Job thử lại chạy lại toàn bộ pipeline, tốn token/quota nếu agent đã xong trước đó | Trung bình | Ghi checkpoint theo step và bỏ qua step đã `succeeded` khi resume | Phase 5 | ✅ xử lý ở §13.1 |
+| T4-R4 | `analysis` chỉ chuyển `failed` khi handler bắt được exception; lỗi ở tầng process (OOM/kill) vẫn để trạng thái `running` | Thấp | Thêm sweeper dọn analysis `running` quá `ANALYSIS_STALE_MINUTES` | Phase 5 | ✅ xử lý ở §13.2 |
 | T4-R5 | Dev server Vite phải khai báo `VITE_ALLOWED_HOSTS` mới truy cập được qua proxy; quên biến sẽ thấy trang "Blocked request" | Thấp | Ghi vào README frontend + script `npm run dev:host` | Ngay | ⬜ theo dõi |
+
+## 13. Vòng 5 — T4-R3 checkpoint resume + T4-R4 sweeper (2026-12-18)
+
+### 13.1 T4-R3 — dùng lại checkpoint khi job thử lại
+
+Vấn đề: job `analysis.run` lỗi giữa đường thì lần thử lại chạy lại **toàn bộ** pipeline, gọi lại LLM cho
+những agent đã xong (tốn token/quota, artifact có nguy cơ trùng).
+
+Cách xử lý:
+
+| Thành phần | Thay đổi |
+|---|---|
+| `agent_runs.resumed` (migration `0008`) | Cột `boolean NOT NULL DEFAULT false`; index `idx_agent_runs_step_status (analysis_id, step_no, status)` |
+| `MasterDirector._reuse_completed_step` | Trước khi chạy một bước: tìm `agent_runs` của chính analysis đó đã `succeeded` + có `agent_artifacts`; nếu có thì tạo `agent_runs` mới với `resumed=true`, `tokens=0`, `duration_ms=0` và trả `StepResult` từ payload artifact — **không gọi gateway** |
+| `MasterDirector._next_attempt` | Tách riêng để cả đường chạy mới và đường resume đều đánh số attempt nối tiếp (không vi phạm `uq_agent_runs_analysis_step_attempt`) |
+| API `AgentRunOut` | Thêm `resumed`; UI hiển thị nhãn "Dùng lại checkpoint" |
+
+Bằng chứng (test thật, DB thật, không mock kết quả): `tests/integration/test_director_resilience.py::test_rerun_resumes_succeeded_steps_without_calling_llm`
+— lần chạy 1 lỗi ở `retention_analyst`; lần chạy 2: các agent đã thành công **không được tạo gateway**
+(`key not in second_gateways`), `retention_analyst` gọi đúng 1 lần, `resumed` đúng bằng tập `agents_succeeded`
+của lần 1, artifact vẫn đúng 10 và không trùng, trạng thái cuối `completed`, `partial=false`.
+
+### 13.2 T4-R4 — sweeper dọn analysis/job kẹt
+
+Vấn đề: worker chỉ biết tenant có job đến hạn (`worker_tenant_ids_with_jobs()`). Nếu process bị OOM/kill,
+job ở `running` và analysis ở `running` → không còn job `queued` → **không bao giờ** được dọn, UI treo mãi.
+
+Cách xử lý:
+
+| Thành phần | Thay đổi |
+|---|---|
+| Migration `0008` | Hàm `worker_tenant_ids_with_stale_work(cutoff)` (`SECURITY DEFINER`, chủ `app_definer`, `EXECUTE` cho `app_worker`) trả tenant có analysis `planning/running/synthesizing` với `updated_at < cutoff` hoặc job `running` với `locked_at < cutoff` |
+| Migration `0009` | `GRANT SELECT ON analyses TO app_definer` — phát hiện khi chạy thật: hàm lỗi `permission denied for table analyses` vì `app_definer` chưa có quyền bảng này. Hàm chỉ trả `tenant_id` |
+| `services/analyses.sweep_stale_analyses` | Trong tenant context: analysis quá hạn → `failed` + `error_code=ANALYSIS_STALE` + `finished_at`; job `running` quá hạn → `failed` + `last_error` + nhả `locked_at` |
+| `worker.run_once` | Hợp tenant có job đến hạn và tenant có việc kẹt; dọn trước rồi mới nhận job |
+| `ANALYSIS_STALE_MINUTES` (mặc định 30, `0` = tắt) | Ngưỡng cấu hình, ghi ở `.env.example` + `SECURITY_PLAN.md` |
+
+Bằng chứng (`tests/integration/test_stale_sweeper.py`, DB thật):
+- `test_sweeper_fails_stale_analysis_and_orphan_job`: analysis + job bị đẩy về 3 giờ trước → `run_once()` dọn cả hai; API trả `status=failed`, `error_code=ANALYSIS_STALE`.
+- `test_sweeper_leaves_fresh_running_analysis_alone`: việc đang chạy thật **không** bị đánh hỏng.
+- `test_worker_sees_only_tenant_ids_from_definer_function`: worker đọc trực tiếp `analyses` được **0 hàng** (RLS), nhưng hàm definer vẫn trả `tenant_id`.
+
+### 13.3 Kiểm thử và chất lượng (vòng 5)
+
+- `pytest`: **289 test — 287 pass, 2 skip, 0 fail** (thêm 4 test: 1 resume + 3 sweeper)
+- `mypy`: sạch · `ruff check` + `ruff format --check`: sạch · `bandit -ll`: 0 issue
+- `tools/check_docs_consistency.py`: **2.156 kiểm tra, tất cả nhất quán**
+- `tsc --noEmit` + `npm run build`: OK
+- Staging: `/health/ready` → `migrations: 0008` trước `0009`; sau `0009` worker chạy bình thường

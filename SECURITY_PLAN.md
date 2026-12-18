@@ -83,7 +83,7 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
 | `app_auth` | có | chỉ 6 endpoint xác thực (`get_auth_db`) | như `app_rw` + `INSERT/UPDATE users` (gồm `password_hash`) + `INSERT tenants` + EXECUTE 2 hàm hash | đọc `password_hash` bằng `SELECT`, `DELETE`, DDL |
 | `app_worker` | có | `python -m app.worker` | CRUD bảng tenant **trong đúng tenant đã ký** (`app.worker_sig`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc dữ liệu tenant khác (nhánh `current_user='app_worker'` đã bị xoá ở `0006`), đọc/ghi `users`, `tenants`, EXECUTE hàm hash, `tenant_member_directory()`, `my_workspaces()` |
 | `app_migrator` | có | Alembic (service `migrate`) | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`, không `CREATEROLE`; từ `0005` mọi bảng tenant `FORCE ROW LEVEL SECURITY` nên chủ bảng **cũng** bị RLS chặn (trước `0005` chủ bảng đọc được dữ liệu mọi tenant — xem §17 F-2); không đọc được `app_rls_secret` (chủ bảng là `app_definer`); không `SET ROLE` được sang role khác |
-| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` + bảng khoá `app_rls_secret` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
+| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` + bảng khoá `app_rls_secret` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm (`background_jobs`, `invitations`, `memberships`, `tenants`, `users`, và `analyses` từ `0009` — hàm chỉ trả `tenant_id`) |
 | `app_auditor` | không | kiểm toán nội bộ | `BYPASSRLS` chỉ đọc | không đăng nhập |
 
 Vì `app_definer` không đăng nhập được, quyền `BYPASSRLS` chỉ dùng được **qua đúng những hàm đã liệt kê**, không mở đường đọc toàn bộ dữ liệu.
@@ -239,6 +239,7 @@ Quy tắc:
 | VITE_API_BASE_URL | Base URL API cho frontend | no |
 | VITE_APP_NAME | Tên app hiển thị trên UI | no |
 | VITE_ALLOWED_HOSTS | Danh sách host được gọi Vite dev server (dev-only, mặc định chỉ localhost) | no |
+| ANALYSIS_STALE_MINUTES | Số phút không tiến triển thì worker đánh dấu analysis/job thất bại (`0` = tắt) | no |
 
 ## 7. Mã hoá token OAuth
 
