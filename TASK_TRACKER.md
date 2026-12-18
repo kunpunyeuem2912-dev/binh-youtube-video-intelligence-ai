@@ -133,14 +133,15 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 | Drift ORM ↔ DB | test so khớp cột + 12 enum với `information_schema`/`pg_enum` | ✅ không lệch |
 | RBAC | test ma trận role viewer/analyst/admin/owner | ✅ 403 đúng chỗ, TOKEN_STALE khi đổi role |
 | Gia cố bảo mật | test token hết hạn/không hợp lệ, cookie flags, audit, rate limit 429, tenant bị ngưng | ✅ 10/10 |
+| CI thật | GitHub Actions PR #1, run [50206976273](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50206976273) | ✅ success — `67 passed in 17.31s`, lint + format + docs xanh |
 | Migration | `alembic upgrade head` trên PostgreSQL 16 | ✅ 18 bảng + 16 policy RLS |
 | Container | `docker build` + `docker run` | ✅ `/health/ready` trả `migrations: 0002` |
 
 ## 7. Việc còn lại trước khi mở P2
 
-- **GitHub Actions chưa chạy**: API trả `total_count: 0` cho runs/workflows; `gh workflow run` báo
-  `404 workflow not found on the default branch`. Cần bật Actions cho repo (Settings → Actions) hoặc merge PR
-  để workflow vào nhánh mặc định rồi chạy lại. Không được coi là CI xanh trước khi thấy run thật.
+- **CI chỉ chạy trên `pull_request` và push vào `main`** (theo `on:` trong workflow). Push lên nhánh tính năng
+  không tạo run, và `workflow_dispatch` chỉ khả dụng khi workflow đã có trên nhánh mặc định — đó là lý do
+  trước khi mở PR #1 thấy 0 run. Không kết luận "CI đỏ/xanh" từ việc không thấy run.
 - Bật thêm mypy, bandit, pip-audit, gitleaks trong CI (cần thêm dependency; hiện CI chạy ruff + pytest + docs).
 - Rate limit đang in-process (đúng cho 1 instance); khi scale ngang cần Redis — biến `REDIS_URL` đã có sẵn.
 - Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.

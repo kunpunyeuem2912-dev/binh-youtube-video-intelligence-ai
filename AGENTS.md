@@ -11,7 +11,8 @@ SaaS multi-tenant phân tích video YouTube, Master Director điều phối 10 A
 - **Phase 0 (tài liệu) và Phase 1 (nền tảng backend) hoàn thành (2026-12-18)**.
 - Backend chạy thật: FastAPI + 18 bảng ORM + 2 migration (schema, RLS) + auth + tenancy/RBAC + lời mời + quota + worker job.
 - Có `docker-compose.yml` (db/migrate/api/worker), `backend/Dockerfile`, `.github/workflows/ci.yml`, 67 test xanh.
-- **GitHub Actions chưa chạy** (0 run): không được báo CI xanh; xem `TASK_TRACKER.md` §7.
+- CI chạy trên `pull_request` và push vào `main`; PR #1 đã xanh thật (`67 passed`). Push lên nhánh tính năng
+  KHÔNG tạo run — đừng kết luận CI từ việc không thấy run.
 - **Chưa có frontend** (P4) và **chưa có 10 agent** (P3/5/6). Không tự ý triển khai agent khi chưa được xác nhận sang P2/P3.
 - Google OAuth để kết nối kênh YouTube (phục vụ YouTube Analytics) vẫn nằm trong kế hoạch P1/P2 — **không được xoá**.
 
