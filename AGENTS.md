@@ -246,5 +246,9 @@ Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật my
   (+`database_detail`), nếu không LB coi là lỗi ứng dụng.
 - Khoá OAuth: `OAUTH_TOKEN_ENC_KEYS` (JSON map) + `oauth_connections.token_key_id`. Khi xoay, thêm khoá
   mới và đổi `OAUTH_TOKEN_ENC_KEY_ID`, **giữ** khoá cũ trong map đến khi không còn bản ghi tham chiếu.
+- Workflow YAML hỏng không báo lỗi rõ: GitHub tạo run nhưng **0 job**, kết luận `failure`. Kiểm tra
+  `GET /actions/runs/<id>/jobs` (total_count = 0 là dấu hiệu) và chạy `tests/unit/test_ci_workflow.py`.
+- Bước `Verify lock files are in sync` phải tất định: `LOCK_CUTOFF` + `--exclude-newer` + `--upgrade`
+  + `uv==0.14.0`, nếu không PyPI ra bản vá là CI đỏ dù không ai sửa code.
 - Sau khi chạy `pytest`, mật khẩu role DB dev bị đặt lại → chạy
   `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi restart api/worker.

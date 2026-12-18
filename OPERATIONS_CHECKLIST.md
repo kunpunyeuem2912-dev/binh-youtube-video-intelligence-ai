@@ -25,7 +25,8 @@ recreate `api`/`worker` → chờ `/health/ready` = 200. Không có bước nào
 
 ## 1. Kết quả diễn tập (biên bản)
 
-Lần chạy đầy đủ gần nhất: **20 PASS / 0 FAIL**.
+Lần chạy đầy đủ gần nhất: **20 PASS / 0 FAIL** (commit `3223fe9`, stack Docker thật).
+Kiểm chứng tự động đi kèm: CI 4/4 job xanh, **326 test passed** (run `50410554952`).
 
 | ID | Hạng mục | Kết quả | Bằng chứng |
 |---|---|---|---|
@@ -138,6 +139,8 @@ thời gian hoàn thành để biết RTO thực tế.
 | 5 | Không gửi được email cảnh báo từ container tới SMTP trên host | Trung bình | Dùng gateway của docker network (`docker network inspect … .Gateway`) thay cho `--add-host` |
 | 6 | Khoá RLS xoay mà chưa đồng bộ DB → API trả danh sách rỗng (im lặng) | Trung bình | Ghi rõ trong runbook §2.3 + kiểm thử fail-closed; đề xuất Phase 7 thêm cảnh báo khi số dòng bất thường |
 | 7 | Test cũ kỳ vọng `InvalidTag` từ `decrypt_secret` | Thấp | Cập nhật test: lỗi giải mã là `ValueError` có thông điệp nêu khoá đã thử |
+| 8 | Bước CI `Verify lock files are in sync` đỏ dù không ai sửa gì (PyPI ra `boto3 1.45.4`, `starlette 1.11.1`) | Cao | CI dùng `LOCK_CUTOFF=2026-12-15` + `--exclude-newer` + `--upgrade` + `uv==0.14.0`; regenerate lock |
+| 9 | Commit sửa CI làm hỏng indent YAML → run không có job nào (đỏ im lặng) | Cao | Sửa YAML; thêm `tests/unit/test_ci_workflow.py` parse workflow và bắt buộc cấu hình lock tất định |
 
 Không có lỗi nào bị bỏ qua: cả 7 lỗi đều đã sửa hoặc đã ghi thành rủi ro có hành động.
 

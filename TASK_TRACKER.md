@@ -510,6 +510,7 @@ chứng dùng PostgreSQL thật, S3 thật (S3Mock), socket SMTP thật, contain
 | `tests/integration/test_key_rotation.py` (7 test) | PASS |
 | `tests/integration/test_health.py` (6 test, có 2 test mới cho DB down) | PASS |
 | Toàn bộ test suite (local, không có S3/Redis) | 314 passed, 10 skipped |
+| Toàn bộ test suite trên CI (Postgres + Redis + S3Mock) | **326 passed**, 4/4 job xanh (run `50410554952`) |
 | `ruff check backend tests` / `ruff format --check backend tests` / `mypy` | Sạch (62 file) |
 
 Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPERATIONS_CHECKLIST.md`.
@@ -524,6 +525,8 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 | OPS-4 | Container API phụ không lên với `docker run` trần | Trung bình | Dùng `docker compose run -d --no-deps` để kế thừa env |
 | OPS-5 | Email cảnh báo không tới SMTP trên host | Trung bình | Dùng gateway của docker network thay `--add-host` |
 | OPS-6 | Xoay khoá RLS chưa đồng bộ DB → API im lặng trả rỗng | Trung bình | Runbook §2.3 + test fail-closed; đề xuất cảnh báo bất thường ở Phase 7 |
+| OPS-7 | Bước `Verify lock files are in sync` đỏ dù không sửa gì (PyPI ra boto3/starlette mới) | Cao | Thêm `LOCK_CUTOFF` + `--exclude-newer` + `--upgrade`, pin `uv==0.14.0`; regenerate lock |
+| OPS-8 | Commit làm hỏng indent YAML → GitHub tạo run không có job nào | Cao | Sửa YAML + `tests/unit/test_ci_workflow.py` parse mọi workflow và kiểm tra bước verify lock |
 
 ### 16.4 Việc tiếp theo
 
