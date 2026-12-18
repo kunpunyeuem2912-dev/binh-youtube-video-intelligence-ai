@@ -8,7 +8,7 @@
 | Phase | Tổng task | done | in_progress | todo | blocked |
 |---|---|---|---|---|---|
 | P0 | 9 | 9 | 0 | 0 | 0 |
-| P1 | 23 | 23 | 0 | 0 | 0 |
+| P1 | 30 | 30 | 0 | 0 | 0 |
 | P2 | 8 | 0 | 0 | 8 | 0 |
 | P3 | 7 | 0 | 0 | 7 | 0 |
 | P4 | 8 | 0 | 0 | 8 | 0 |
@@ -50,9 +50,16 @@
 | T1-18 | RLS không tin GUC: policy đòi `tenant_id IN app_authorized_tenant_ids()`, `memberships` tách 4 policy, worker là role riêng | P1 | done | T1-17 | `test_tenant_context_tamper.py` (9 test) mô phỏng SQL injection đổi `app.tenant_id`/`app.user_id` |
 | T1-19 | Tách role DB: `app_auth`, `app_worker`, `app_migrator`, `app_definer` + chuyển ownership schema | P1 | done | T1-18 | `0004_security_roles`; ma trận quyền ở `SECURITY_PLAN.md` §5.1 |
 | T1-20 | mypy chạy trong CI (40 file, 0 lỗi) | P1 | done | T1-01 | `[tool.mypy]` trong `pyproject.toml`, bước "Type check" trong job backend |
-| T1-21 | Kiểm chứng role migration: `app_migrator` chạy được DDL nhưng vẫn bị RLS | P1 | done | T1-19 | `test_app_migrator_can_run_ddl_for_future_migrations`, `test_app_migrator_is_still_subject_to_rls` |
+| T1-21 | Kiểm chứng role migration: `app_migrator` chạy được DDL nhưng vẫn bị RLS | P1 | done | T1-19 | `test_app_migrator_can_run_ddl_for_future_migrations`, `test_app_migrator_is_still_subject_to_rls` — **lưu ý:** test này là dương tính giả trước `0005` (xem T1-26) |
 | T1-22 | Ghi mô hình đe doạ SQL injection + rủi ro còn lại (mạo danh `app.user_id`) | P1 | done | T1-18 | `SECURITY_PLAN.md` §5.2, §5.3 |
 | T1-23 | Sửa healthcheck worker trong Docker (image kiểm tra cổng 8000 nên worker luôn unhealthy) | P1 | done | T1-19 | Compose override kiểm tra `/proc/1/cmdline`; `docker compose ps` → worker `healthy` |
+| T1-24 | Audit F-1: cô lập credential theo service, bỏ `env_file: .env` ở `api`/`worker`, `MIGRATION_DATABASE_URL` rỗng ở runtime | P1 | done | T1-23 | `docker compose exec api env` chỉ có `app_rw`/`app_auth`; `tests/unit/test_compose_secrets.py`; guard production trong `Settings.validate_for_startup()` |
+| T1-25 | Audit F-2: `FORCE ROW LEVEL SECURITY` cho 18/18 bảng tenant + thu hồi `CREATE` trên `public`/database | P1 | done | T1-19 | `0005_force_rls`; đo lại `app_migrator` thấy `channels=0`; `test_all_tenant_tables_force_rls` |
+| T1-26 | Audit F-3: sửa test dương tính giả `test_app_migrator_is_still_subject_to_rls` (seed dữ liệu thật) | P1 | done | T1-25 | Test đỏ khi `alembic downgrade 0004`, xanh ở `0005` |
+| T1-27 | Audit F-4: alembic fail-closed, chỉ dùng `MIGRATION_DATABASE_URL` | P1 | done | T1-19 | `backend/migrations/env.py`; `alembic` không có biến → `RuntimeError` rõ ràng |
+| T1-28 | Audit F-5: `verify_runtime_role()` chặn role `rolsuper`/`rolbypassrls`/`rolcreaterole`, log `db_role` | P1 | done | T1-24 | `tests/integration/test_runtime_role_guard.py` (3 test) |
+| T1-29 | Audit: 28 test SQL injection + giả mạo tenant context qua API thật | P1 | done | T1-18 | `tests/isolation/test_sql_injection.py`: không 5xx, không lộ dữ liệu, token `tid` tenant lạ → 403 `MEMBERSHIP_INACTIVE` |
+| T1-30 | Audit: kiểm chứng migration trên DB trắng, DB đang ở `0004`, và vòng `downgrade`/`upgrade` | P1 | done | T1-25 | DB trắng `0001→0005`; DB có dữ liệu giữ nguyên 2 tenant/2 user/2 channel; `forced` 2 → 18 → 2 → 18 |
 | T2-01 | `integrations/youtube_data.py` (videos.list, channels.list, batch, cache) | P2 | todo | T1-07 | Không có `search.list` |
 | T2-02 | `integrations/google_oauth.py` (state, code exchange, AES-GCM, refresh, revoke) | P2 | todo | T1-04 | AAD = tenant:user:provider |
 | T2-03 | `integrations/youtube_analytics.py` (metrics theo video) | P2 | todo | T2-02 | Chỉ khi có scope |
@@ -174,3 +181,34 @@ Chủ dự án chấp nhận toàn bộ đề xuất mặc định Q1–Q6, kèm
 - Frontend (P4) và Google OAuth/YouTube integrations (P2) chưa có — đúng thứ tự kế hoạch.
 - Các endpoint còn lại trong 48 (analysis, agents, reports) thuộc P3/P5.
 - Chưa có `.env` thật trên máy; dùng `.env.example` + `MIGRATION_DATABASE_URL` khi chạy local.
+
+## 8. Audit bảo mật PR #1 — kết quả chạy lại toàn bộ (2026-12-18)
+
+Bảng ở mục 6 ghi nhận các vòng kiểm chứng trước. Sau vòng audit này, số liệu hiện hành:
+
+| Hạng mục | Lệnh | Kết quả |
+|---|---|---|
+| Nhất quán tài liệu | `python3 tools/check_docs_consistency.py` | ✅ 1793 kiểm tra xanh |
+| Lint | `ruff check backend tests` | ✅ All checks passed |
+| Format | `ruff format --check backend tests` | ✅ 68 file đã chuẩn |
+| Type check | `python -m mypy` | ✅ 0 lỗi / 40 file |
+| Test | `python -m pytest` | ✅ **159 passed, 2 skipped** (skip = test Redis khi không có `REDIS_URL`) |
+| Migration DB trắng | `alembic upgrade head` | ✅ `0001 → 0005`, 19 bảng, `forced=18` |
+| Migration DB đang có dữ liệu | `upgrade 0004` → seed → `upgrade head` → `downgrade 0004` → `upgrade head` | ✅ dữ liệu giữ nguyên; `forced` 2 → 18 → 2 → 18 |
+| Cô lập credential | `docker compose config --format json`, `docker compose exec api/worker env` | ✅ chỉ `migrate` có `MIGRATION_DATABASE_URL`/`APP_MIGRATOR_DB_PASSWORD` |
+| Docker build + chạy | `docker compose build` + `docker compose up -d` | ✅ api/worker/db `healthy`, `alembic_version=0005`, `/api/v1/health` 200, đăng ký/đăng nhập/`/me` OK |
+| Bandit | `bandit -r backend/app -ll` | ✅ 0 phát hiện (2 `#nosec B105` cho enum, đã giải thích) |
+| pip-audit | `pip-audit -r backend/requirements.txt` | ✅ 0 CVE |
+| CI | GitHub Actions trên PR #1 | xem mục 9 (cập nhật sau khi push) |
+
+### 8.1 Lỗi phát hiện trong audit (chi tiết ở `SECURITY_PLAN.md` §17)
+
+| ID | Mức độ | Tóm tắt | Trạng thái |
+|---|---|---|---|
+| F-1 | Cao (trong container) | `env_file: .env` đưa DSN role owner + mật khẩu mọi role vào `api`/`worker` | ✅ đã sửa |
+| F-2 | Trung bình | 16/18 bảng tenant thiếu `FORCE RLS` → `app_migrator` đọc được dữ liệu mọi tenant | ✅ đã sửa (`0005`) |
+| F-3 | Trung bình | Test cô lập `app_migrator` là dương tính giả (assert trên bảng rỗng) | ✅ đã sửa |
+| F-4 | Thấp | `migrations/env.py` fallback sang `DATABASE_URL` của app | ✅ đã sửa |
+| F-5 | Thấp | Không kiểm tra role runtime (chạy nhầm `postgres` thì RLS bị bỏ qua) | ✅ đã sửa |
+| F-6 | Thông tin | Hàm policy không schema-qualified (đã chứng minh không khai thác được) | ✅ có test chống tái phát |
+| F-7 | Thông tin (chấp nhận) | `app_worker` đọc được dữ liệu mọi tenant theo thiết kế | ⚠️ rủi ro còn lại, đã ghi nhận |

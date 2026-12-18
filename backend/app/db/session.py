@@ -155,3 +155,36 @@ async def dispose_engine() -> None:
         await engine.dispose()
     _engines.clear()
     _factories.clear()
+
+
+PRIVILEGED_ROLE_ATTRS = ("rolsuper", "rolbypassrls", "rolcreaterole")
+
+
+async def verify_runtime_role(engine: AsyncEngine) -> str:
+    """Từ chối chạy nếu role kết nối có quyền vượt least privilege.
+
+    Chặn cấu hình sai (ví dụ trỏ `DATABASE_URL` vào `postgres`): khi đó RLS bị bỏ qua
+    hoàn toàn và mọi test cách ly trở nên vô nghĩa.
+    """
+    async with engine.connect() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text(
+                        "SELECT current_user AS role, rolsuper, rolbypassrls, rolcreaterole "
+                        "FROM pg_roles WHERE rolname = current_user"
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if row is None:
+        raise RuntimeError("Không xác định được role database hiện tại")
+    dangerous = [attr for attr in PRIVILEGED_ROLE_ATTRS if row[attr]]
+    if dangerous:
+        raise RuntimeError(
+            f"Role '{row['role']}' có quyền {', '.join(dangerous)}: API/worker phải dùng role "
+            "ứng dụng không phải superuser, không BYPASSRLS, không CREATEROLE"
+        )
+    return str(row["role"])

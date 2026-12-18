@@ -15,7 +15,7 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, get_engine, verify_runtime_role
 
 logger = logging.getLogger("app.request")
 SECURITY_HEADERS = {
@@ -31,7 +31,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.LOG_LEVEL)
     settings.validate_for_startup()
-    logger.info("app.startup", extra={"route": str(settings.APP_ENV)})
+    role = await verify_runtime_role(get_engine())
+    logger.info("app.startup", extra={"env": str(settings.APP_ENV), "db_role": role})
     yield
     await dispose_engine()
 

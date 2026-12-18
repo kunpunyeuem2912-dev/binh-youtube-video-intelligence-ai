@@ -21,10 +21,16 @@ target_metadata = Base.metadata
 
 
 def migration_url() -> str:
-    settings = get_settings()
-    url = settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL
+    """Chỉ dùng credential migration; không fallback sang role ứng dụng.
+
+    Fallback trước đây khiến alembic chạy bằng `app_rw` (không có quyền DDL) và lỗi khó hiểu,
+    đồng thời che mất việc thiếu cấu hình.
+    """
+    url = get_settings().MIGRATION_DATABASE_URL
     if not url:
-        raise RuntimeError("Cần MIGRATION_DATABASE_URL hoặc DATABASE_URL để chạy migration")
+        raise RuntimeError(
+            "Thiếu MIGRATION_DATABASE_URL: alembic cần role sở hữu schema (không dùng DATABASE_URL của app)"
+        )
     return url
 
 

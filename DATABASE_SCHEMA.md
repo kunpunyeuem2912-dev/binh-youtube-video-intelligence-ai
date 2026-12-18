@@ -407,13 +407,18 @@ Bất biến: mỗi lần refresh tạo bản ghi mới và set `used_at` cho b�
 ## 5. Row-Level Security
 
 Áp dụng cho **16 bảng** có `tenant_id` (tất cả trừ `tenants` và `users`) ở migration `0002`, bổ sung 2 bảng toàn cục
-`users`/`tenants` ở migration `0003`, và siết lại toàn bộ ở migration `0004` — tổng **18 bảng** được bật RLS với
+`users`/`tenants` ở migration `0003`, siết lại toàn bộ ở migration `0004` — tổng **18 bảng** được bật RLS với
 **25 policy**: 15 `tenant_isolation` + 4 policy tách theo lệnh trên `memberships` (`memberships_select`,
 `memberships_insert`, `memberships_update`, `memberships_delete`) + 3 policy tự thân trên `users` + 3 trên `tenants`.
 
+`FORCE ROW LEVEL SECURITY` chỉ được bật cho `users`/`tenants` ở `0003`; 16 bảng còn lại được bật ở `0005`
+(trước đó chủ bảng `app_migrator` đọc được dữ liệu mọi tenant — xem `SECURITY_PLAN.md` §17 F-2).
+
 ```sql
--- migration 0002_rls: bật RLS
+-- migration 0002_rls: bật RLS (policy mặc định theo GUC)
 ALTER TABLE analyses ENABLE ROW LEVEL SECURITY;
+
+-- migration 0005_force_rls: chủ bảng cũng phải chịu policy
 ALTER TABLE analyses FORCE ROW LEVEL SECURITY;
 
 -- migration 0004: policy không tin GUC, đòi membership thật
@@ -430,8 +435,11 @@ CREATE POLICY tenant_isolation ON analyses FOR ALL
 
 Quy tắc vận hành:
 
-- `app_rw`/`app_auth`/`app_worker` **không** có `BYPASSRLS`. `app_migrator` sở hữu schema (DDL) nhưng vẫn bị RLS chặn;
-  chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
+- `app_rw`/`app_auth`/`app_worker` **không** có `BYPASSRLS`. `app_migrator` sở hữu schema (DDL); từ `0005` mọi bảng
+  tenant `FORCE ROW LEVEL SECURITY` nên role này **cũng** bị policy chặn khi đọc dữ liệu (trước `0005` chủ bảng bỏ qua RLS).
+  Chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
+- Role ứng dụng **không** có `CREATE` trên schema `public` hay trên database (`0005`), nên không tạo được hàm/bảng
+  trùng tên để che hàm policy.
 - Mỗi request: `SET LOCAL app.tenant_id = '<uuid>'` trong transaction (SQLAlchemy event hook khi mở session).
 - Job worker set `app.tenant_id` theo `background_jobs.tenant_id`.
 - Nếu `app.tenant_id` rỗng → policy trả 0 dòng (fail-closed).
@@ -509,14 +517,21 @@ không có đường đọc hàng loạt.
 | `0002_rls` | Bật RLS + policy cho 16 bảng, tạo role `app_rw` và `app_auditor` |
 | `0003_least_privilege` | RLS theo hàng cho `users`/`tenants`, 6 policy, thu hồi `DELETE`, 5 hàm `SECURITY DEFINER` |
 | `0004_security_roles` | Tách role `app_auth`/`app_worker`/`app_migrator`/`app_definer`, chuyển ownership schema, policy theo membership, cô lập cột `password_hash` |
-| `0005_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0005_force_rls` | `FORCE ROW LEVEL SECURITY` cho toàn bộ 18 bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng |
+| `0006_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
 
-Alembic: `backend/migrations/`, `sqlalchemy.url` đọc từ `DATABASE_URL` (không hardcode).
+Alembic: `backend/migrations/`, URL đọc từ `MIGRATION_DATABASE_URL` (không hardcode, không fallback sang `DATABASE_URL`
+của ứng dụng — `backend/migrations/env.py`).
 
 ## 9. Ghi chú triển khai Phase 1 (đã chạy thật trên PostgreSQL 16)
 
 - **Migration đã áp dụng**: `0001_initial_schema` (18 bảng, 12 enum, extension `citext` + `pgcrypto`), `0002_rls`,
-  `0003_least_privilege` và `0004_security_roles` (25 policy, 5 role, cột `password_hash` bị cô lập).
+  `0003_least_privilege`, `0004_security_roles` (25 policy, 5 role, cột `password_hash` bị cô lập) và
+  `0005_force_rls` (18/18 bảng `FORCE ROW LEVEL SECURITY`).
+- **Đã kiểm chứng migration trên DB đang có dữ liệu**: nâng một database đang ở `0004` (2 tenant, 2 user, 2 channel,
+  1 membership) lên `0005` → dữ liệu giữ nguyên, `forced=18`; `downgrade 0004` → `forced=2`; `upgrade head` lại → `forced=18`.
+  Lưu ý cho migration sau: vì bảng đã `FORCE RLS`, backfill bằng `app_migrator` phải `NO FORCE ROW LEVEL SECURITY`
+  tạm thời rồi bật lại.
 - **Role**: `app_rw` (API), `app_auth` (xác thực, được EXECUTE hàm hash), `app_worker` (job, không chạm `users`/`tenants`),
   `app_migrator` (chủ schema), `app_definer` (`NOLOGIN BYPASSRLS`, chủ hàm definer), `app_auditor` (đọc kiểm toán).
   `app_rw` bị `REVOKE DELETE` trên `audit_logs`, `users`, `tenants`. Migration đầu tiên chạy bằng role owner của database

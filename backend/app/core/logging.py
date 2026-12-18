@@ -33,7 +33,16 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for key in ("request_id", "tenant_id", "user_id", "route", "status", "duration_ms"):
+        for key in (
+            "request_id",
+            "tenant_id",
+            "user_id",
+            "route",
+            "status",
+            "duration_ms",
+            "db_role",
+            "env",
+        ):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = value

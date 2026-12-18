@@ -98,6 +98,11 @@ class Settings(BaseSettings):
                 problems.append("CORS_ORIGINS chứa localhost trong môi trường production")
             if not self.CORS_ORIGINS.strip():
                 problems.append("CORS_ORIGINS rỗng trong môi trường production")
+            if self.MIGRATION_DATABASE_URL:
+                problems.append(
+                    "MIGRATION_DATABASE_URL phải rỗng ở API/worker: "
+                    "credential migration chỉ dành cho service migrate"
+                )
         if problems:
             raise RuntimeError("Cấu hình không hợp lệ: " + "; ".join(problems))
 

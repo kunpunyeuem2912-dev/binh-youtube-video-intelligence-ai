@@ -17,7 +17,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 | [API_SPECIFICATION.md](API_SPECIFICATION.md) | 48 endpoint, xác thực, phân quyền, định dạng lỗi, SSE |
 | [SECURITY_PLAN.md](SECURITY_PLAN.md) | Mô hình mối đe doạ, mã hoá token OAuth, quản lý secret, runbook sự cố |
 | [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md) | 8 phase, exit gate, rủi ro, kế hoạch kiểm thử |
-| [TASK_TRACKER.md](TASK_TRACKER.md) | 72 task, trạng thái, câu hỏi mở cần quyết định |
+| [TASK_TRACKER.md](TASK_TRACKER.md) | 79 task, trạng thái, câu hỏi mở cần quyết định |
 | [AGENTS.md](AGENTS.md) | Bộ nhớ kỹ thuật cho phiên làm việc tiếp theo |
 
 ## Cấu trúc repository
@@ -78,8 +78,14 @@ python3 -c "import secrets,base64;print('SECRET_KEY='+secrets.token_urlsafe(48))
 # dán 2 giá trị vừa sinh vào .env
 docker compose up -d --build     # db + migrate + api + worker
 curl http://localhost:8000/api/v1/health/ready
-# {"status":"ok","database":"ok","migrations":"0002"}
+# {"status":"ok","database":"ok","migrations":"0005"}
 ```
+
+Phân quyền credential trong Compose (không dùng `env_file`): `.env` chỉ dùng để nội suy `${...}`, mỗi service
+khai báo đúng biến của mình. `api` nhận `DATABASE_URL` (`app_rw`) + `AUTH_DATABASE_URL` (`app_auth`), `worker` nhận
+`DATABASE_URL` + `WORKER_DATABASE_URL` (`app_worker`), và **chỉ** service `migrate` nhận `MIGRATION_DATABASE_URL`
+cùng mật khẩu các role. Ở `api`/`worker`, `MIGRATION_DATABASE_URL` được đặt rỗng; production sẽ từ chối khởi động
+nếu biến này khác rỗng, hoặc nếu role kết nối có `rolsuper`/`rolbypassrls`/`rolcreaterole`.
 
 ### Cách 2 — Chạy trực tiếp (dev)
 

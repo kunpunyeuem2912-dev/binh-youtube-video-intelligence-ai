@@ -89,6 +89,25 @@ python3 tools/check_docs_consistency.py
 20. Worker trong Docker không được dùng healthcheck của image (kiểm tra cổng 8000) — compose override bằng kiểm tra
     `/proc/1/cmdline`.
 21. Test đọc metadata schema (`information_schema`) phải dùng connection quản trị: `app_rw` chỉ thấy cột nó có quyền.
+22. `ENABLE ROW LEVEL SECURITY` **không** chặn chủ bảng: phải `FORCE ROW LEVEL SECURITY` (migration `0005`). Trước `0005`,
+    `app_migrator` (chủ 19 bảng) đọc được dữ liệu của mọi tenant. Thêm bảng tenant mới → thêm vào `TENANT_TABLES` của `0005`
+    và bật `FORCE` ngay trong migration tạo bảng.
+23. Vì bảng đã `FORCE RLS`, migration backfill dữ liệu bằng `app_migrator` sẽ bị policy lọc âm thầm. Cần đọc/ghi toàn bộ thì
+    `ALTER TABLE ... NO FORCE ROW LEVEL SECURITY` đầu migration và bật lại ở cuối (role chủ bảng được phép).
+24. Docker Compose **không** dùng `env_file: .env` cho `api`/`worker`: chỉ khai báo từng biến trong `environment`, để
+    `MIGRATION_DATABASE_URL` (DSN owner) và mật khẩu role khác không vào runtime. `tests/unit/test_compose_secrets.py` chặn tái phát.
+25. `backend/migrations/env.py` chỉ đọc `MIGRATION_DATABASE_URL` (fail-closed). Alembic không bao giờ chạy bằng `DATABASE_URL`
+    của ứng dụng (`app_rw` không có quyền DDL).
+26. `verify_runtime_role()` chạy lúc startup API/worker: role có `rolsuper`/`rolbypassrls`/`rolcreaterole` bị từ chối. Khi test
+    cần superuser thì dùng `MIGRATION_DATABASE_URL` qua `create_async_engine` riêng, đừng đổi `DATABASE_URL`.
+27. Test cách ly phải **có dữ liệu thật** trong bảng được assert. `test_app_migrator_is_still_subject_to_rls` từng xanh giả vì
+    assert `channels == 0` trên bảng rỗng (xem `SECURITY_PLAN.md` §17 F-3).
+28. Role `app_*` là **cấp cluster**: chạy `pytest` sẽ đặt lại mật khẩu role theo `APP_*_DB_PASSWORD` của conftest
+    (mặc định `*_dev_password`), làm container `api`/`worker` đang chạy mất kết nối nếu `.env` dùng mật khẩu khác.
+    Cách tránh: export `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD`
+    trùng `.env`, hoặc `ALTER ROLE` lại sau khi test.
+29. Hàm policy gọi không schema-qualified vẫn an toàn (PostgreSQL lưu policy theo OID), nhưng role ứng dụng **không** được có
+    `CREATE` trên `public`/database — đó là hàng rào thật chống shadowing (`0005` + test).
 
 ## 6. Môi trường phát triển hiện tại
 

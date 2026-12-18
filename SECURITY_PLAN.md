@@ -72,14 +72,14 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
    trả đúng một email/id cụ thể, không có đường đọc hàng loạt. Model ORM để `password_hash` ở dạng `deferred`
    nên `SELECT` thường không kéo cột này.
 
-### 5.1 Ma trận quyền theo role (migration `0004`)
+### 5.1 Ma trận quyền theo role (migration `0004`, siết lại ở `0005`)
 
 | Role | Đăng nhập | Dùng ở đâu | Quyền chính | Không được phép |
 |---|---|---|---|---|
 | `app_rw` | có | API thường (`get_db`, `TenantDb`) | CRUD 15 bảng tenant (qua RLS), `SELECT` cột an toàn của `users`, `SELECT`/`UPDATE` giới hạn cột `tenants`, `SELECT alembic_version` | đọc `password_hash`, `DELETE users/tenants`, EXECUTE hàm hash, `users` INSERT/UPDATE |
 | `app_auth` | có | chỉ 6 endpoint xác thực (`get_auth_db`) | như `app_rw` + `INSERT/UPDATE users` (gồm `password_hash`) + `INSERT tenants` + EXECUTE 2 hàm hash | đọc `password_hash` bằng `SELECT`, `DELETE`, DDL |
 | `app_worker` | có | `python -m app.worker` | CRUD bảng tenant (nhánh `current_user='app_worker'`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc/ghi `users`, `tenants`, EXECUTE hàm hash |
-| `app_migrator` | có | Alembic | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`; vẫn bị RLS chặn khi đọc dữ liệu tenant nếu không có context |
+| `app_migrator` | có | Alembic (service `migrate`) | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`; từ `0005` mọi bảng tenant `FORCE ROW LEVEL SECURITY` nên chủ bảng **cũng** bị RLS chặn (trước `0005` chủ bảng đọc được dữ liệu mọi tenant — xem §17 F-2) |
 | `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
 | `app_auditor` | không | kiểm toán nội bộ | `BYPASSRLS` chỉ đọc | không đăng nhập |
 
@@ -143,6 +143,7 @@ Quy tắc:
 4. **Không secret trong error response.** Message lỗi cho client là mã + mô tả nghiệp vụ.
 5. **CI**: `gitleaks detect` + `pip-audit` + `npm audit --audit-level=high` + `bandit`.
 6. **Xoay khoá**: `OAUTH_TOKEN_ENC_KEY` hỗ trợ nhiều key qua `OAUTH_TOKEN_ENC_KEY_ID`; quy trình: thêm key mới → chạy job `oauth.reencrypt` → xoá key cũ sau 30 ngày.
+7. **Least privilege theo container**: không dùng `env_file: .env` cho `api`/`worker`. Compose chỉ đọc `.env` để nội suy `${...}`; mỗi service khai báo đúng biến của mình, nên `MIGRATION_DATABASE_URL` (DSN role owner) và mật khẩu các role khác không bao giờ vào container runtime. Guard `Settings.validate_for_startup()` từ chối khởi động ở production nếu `MIGRATION_DATABASE_URL` khác rỗng; `verify_runtime_role()` từ chối role có `rolsuper`/`rolbypassrls`/`rolcreaterole`.
 
 ### 6.1 Bảng biến môi trường (khớp 1-1 với `.env.example`)
 
@@ -319,3 +320,40 @@ biến môi trường của runner.
 4. Xoá refresh token liên quan trong DB, gửi thông báo cho người dùng bị ảnh hưởng.
 5. Kiểm tra `audit_logs` + log truy cập bất thường 30 ngày.
 6. Ghi báo cáo sự cố, cập nhật `SECURITY_PLAN.md` nếu cần.
+
+## 17. Audit bảo mật PR #1 (2026-12-18)
+
+Audit này kiểm chứng 6 hạng mục: cô lập credential migration, quyền `SET ROLE` và cách ly
+tenant, SQL injection + giả mạo tenant context, migration trên DB mới **và** DB đang có dữ liệu,
+chạy lại toàn bộ test/lint/Docker/CI, và ghi nhận lỗi kèm mức độ.
+
+### 17.1 Phát hiện và khắc phục
+
+| ID | Mức độ | Phát hiện (bằng chứng) | Khắc phục | Kiểm chứng sau khắc phục |
+|---|---|---|---|---|
+| F-1 | **Cao (trong phạm vi container)** | `api`/`worker` dùng `env_file: .env`; `.env` có `MIGRATION_DATABASE_URL` (DSN role owner) và mật khẩu của **mọi** role → lộ API = có credential `postgres` + `app_worker` (đọc được toàn bộ tenant) | Bỏ `env_file`; mỗi service khai báo biến riêng trong `environment` (YAML anchor `x-app-env`); `MIGRATION_DATABASE_URL: ""` ở `api`/`worker`; guard production từ chối khởi động nếu `MIGRATION_DATABASE_URL` khác rỗng | `docker compose exec api env` → chỉ `app_rw` + `app_auth`, `MIGRATION_DATABASE_URL` rỗng; `tests/unit/test_compose_secrets.py` (5 test); `tests/unit/test_config.py` (2 test) |
+| F-2 | **Trung bình** | 16/18 bảng tenant **không** `FORCE ROW LEVEL SECURITY` → `app_migrator` là chủ bảng nên đọc được `channels`, `analyses`… của mọi tenant (thực đo: `channels=1`, `memberships=1` khi đăng nhập bằng `app_migrator`) | `0005_force_rls`: `FORCE ROW LEVEL SECURITY` cho toàn bộ bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng | Đo lại: `app_migrator` thấy `channels=0`; `test_all_tenant_tables_force_rls`, `test_app_migrator_is_still_subject_to_rls` (đã có dữ liệu thật) |
+| F-3 | **Trung bình** | Test `test_app_migrator_is_still_subject_to_rls` là **dương tính giả**: chỉ seed `users`/`tenants` (2 bảng đã FORCE) và assert `channels == 0` trên bảng **rỗng** → test xanh trong khi lỗ hổng F-2 tồn tại; `TASK_TRACKER` T1-21 vì vậy đã ghi nhận sai | Seed thêm `channels` trước khi assert; thêm test quét metadata `pg_class` | 2 test mới đỏ nếu `FORCE` bị gỡ (đã thử bằng `alembic downgrade 0004`) |
+| F-4 | Thấp | `migrations/env.py` fallback `MIGRATION_DATABASE_URL or DATABASE_URL` → alembic có thể chạy bằng `app_rw` (không DDL) và che lỗi thiếu cấu hình | Fail-closed: chỉ dùng `MIGRATION_DATABASE_URL`, báo lỗi rõ ràng | `alembic upgrade head` không có biến → `RuntimeError`; có biến → chạy bình thường |
+| F-5 | Thấp | Không có kiểm tra runtime: nếu `DATABASE_URL` trỏ nhầm vào `postgres`, API chạy với RLS bị bỏ qua mà không cảnh báo | `verify_runtime_role()` gọi lúc startup (API + worker): từ chối role có `rolsuper`/`rolbypassrls`/`rolcreaterole`; log `db_role` | `tests/integration/test_runtime_role_guard.py` (3 test); log `app.startup` có `db_role` |
+| F-6 | Thông tin | Hàm policy gọi **không** schema-qualified (`app_authorized_tenant_ids()`), nên về lý thuyết có thể bị hàm tạm che | Không đổi code: PostgreSQL lưu policy dưới dạng biểu thức đã phân giải OID; thực nghiệm `SET search_path = pg_temp, public` + hàm `pg_temp` giả vẫn trả 0 dòng | `test_policy_functions_cannot_be_shadowed_by_temp_function`; `test_app_roles_cannot_create_objects_in_public_schema` |
+| F-7 | Thông tin (chấp nhận) | `app_worker` có nhánh policy `current_user = 'app_worker'` nên đọc được dữ liệu mọi tenant (theo thiết kế để xử lý job) | Giữ nguyên; giảm thiệt hại bằng role riêng + không cấp DSN worker cho API (F-1) | `docker compose exec worker env` chỉ có `app_worker` |
+| F-8 | Thấp (chỉ môi trường dev) | Role `app_*` là đối tượng **cấp cluster**, mà `0004` đặt lại mật khẩu từ `APP_*_DB_PASSWORD` mỗi lần chạy. Chạy `pytest` (dùng mật khẩu test mặc định) làm mật khẩu role lệch với `.env` → container `api`/`worker` đang chạy bị `password authentication failed` | Không đổi thiết kế (đặt mật khẩu qua migration là cố ý để không hardcode). Ghi nhận + hướng dẫn: đặt `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD` trùng `.env`, hoặc chạy `ALTER ROLE ... PASSWORD` lại sau khi test | Đã tái hiện và khắc phục thủ công trong audit; `docker compose ps` healthy trở lại, `/health/ready` 200 |
+
+### 17.2 Bằng chứng thực thi (audit 2026-12-18)
+
+| Hạng mục | Cách kiểm | Kết quả |
+|---|---|---|
+| 1. Credential `app_migrator` | `docker compose config --format json` + `docker compose exec api/worker env` | Chỉ service `migrate` có `MIGRATION_DATABASE_URL`/`APP_MIGRATOR_DB_PASSWORD`; API/worker rỗng |
+| 2. `SET ROLE` + cách ly | Đăng nhập từng role, thử `SET ROLE app_definer/app_migrator/postgres`, `SET SESSION AUTHORIZATION`, đọc `pg_auth_members` | Tất cả `permission denied`; không có membership nào giữa các role `app_*` |
+| 3. SQLi + giả mạo context | 28 test API thật (`tests/isolation/test_sql_injection.py`) + 9 test GUC (`test_tenant_context_tamper.py`) | Không 5xx, không lộ dữ liệu; token hợp lệ nhưng `tid` tenant lạ → 403 `MEMBERSHIP_INACTIVE` |
+| 4. Migration DB mới | `alembic upgrade head` trên database trống | `0001 → 0005`, 19 bảng, 18 bảng `FORCE RLS` |
+| 5. Migration DB đang có dữ liệu | Nâng DB từ `0004` (2 tenant, 2 user, 2 channel) lên `0005`; sau đó `downgrade 0004` rồi `upgrade head` | Dữ liệu giữ nguyên; `forced=18`; downgrade trả `forced=2`; upgrade lại `forced=18` |
+| 6. Test/lint/build/CI | `pytest`, `ruff check`, `ruff format --check`, `mypy`, `bandit`, `pip-audit`, `docker compose build`, `docker compose up` | 159 passed, 2 skipped; 0 lỗi lint/mypy; stack healthy, `/health` 200 |
+
+### 17.3 Rủi ro còn lại (chưa xử lý trong PR #1)
+
+1. **F-7**: credential `app_worker` (nếu lộ) đọc được dữ liệu mọi tenant. Cần cân nhắc khi cấp phát; có thể thu hẹp sau bằng policy theo `tenant_id` trong payload job.
+2. **Rò `app.user_id`** (mục 5.3): kẻ chèn được SQL vẫn mạo danh được user khác trong cùng tenant. Cần chuyển sang GUC chỉ-đọc-từ-server (ví dụ `SET LOCAL` trong transaction do app tạo, hoặc session variable ký HMAC).
+3. **Migration tương lai**: bảng đã `FORCE RLS`, nên backfill bằng `app_migrator` sẽ bị policy lọc → phải `NO FORCE` tạm thời trong migration (đã ghi ở đầu `0005`).
+4. **`app_migrator` vẫn là owner**: nó có thể `NO FORCE ROW LEVEL SECURITY`. Đây là quyền cần thiết cho DDL; bảo vệ bằng việc không đưa credential này vào runtime (F-1).

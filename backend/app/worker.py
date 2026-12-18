@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy import text
 
 from app.core.logging import configure_logging
-from app.db.session import ROLE_WORKER, session_scope
+from app.db.session import ROLE_WORKER, get_engine, session_scope, verify_runtime_role
 from app.models.ops import BackgroundJob
 from app.services import jobs as jobs_service
 
@@ -67,7 +67,8 @@ async def run_once(worker_id: str | None = None) -> int:
 async def main_loop(interval_seconds: int = 5) -> None:
     configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
-    logger.info("worker.started", extra={"user_id": worker_id})
+    role = await verify_runtime_role(get_engine(ROLE_WORKER))
+    logger.info("worker.started", extra={"user_id": worker_id, "db_role": role})
     while True:
         try:
             processed = await run_once(worker_id)

@@ -1,6 +1,61 @@
 # Docker Compose cho phát triển và triển khai 0 đồng (Phase 1).
 # Chạy: cp .env.example .env  ->  điền SECRET_KEY/OAUTH_TOKEN_ENC_KEY  ->  docker compose up -d
+#
+# Bảo mật: KHÔNG dùng `env_file: .env` cho api/worker. Compose chỉ đọc .env để nội suy
+# ${...}; mỗi service chỉ nhận đúng biến nó khai báo, nên credential migration
+# (MIGRATION_DATABASE_URL) không bao giờ xuất hiện trong container api/worker.
 name: byvia
+
+x-app-env: &app-env
+  APP_ENV: "${APP_ENV:-development}"
+  APP_NAME: "${APP_NAME:-Binh YouTube Video Intelligence AI}"
+  APP_BASE_URL: "${APP_BASE_URL:-http://localhost:8000}"
+  FRONTEND_BASE_URL: "${FRONTEND_BASE_URL:-http://localhost:5173}"
+  SECRET_KEY: "${SECRET_KEY:-}"
+  ACCESS_TOKEN_TTL_MINUTES: "${ACCESS_TOKEN_TTL_MINUTES:-15}"
+  REFRESH_TOKEN_TTL_DAYS: "${REFRESH_TOKEN_TTL_DAYS:-14}"
+  CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:5173}"
+  LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+  TRUSTED_PROXY: "${TRUSTED_PROXY:-}"
+  DB_POOL_SIZE: "${DB_POOL_SIZE:-10}"
+  DB_ECHO: "${DB_ECHO:-false}"
+  GOOGLE_OAUTH_CLIENT_ID: "${GOOGLE_OAUTH_CLIENT_ID:-}"
+  GOOGLE_OAUTH_CLIENT_SECRET: "${GOOGLE_OAUTH_CLIENT_SECRET:-}"
+  GOOGLE_OAUTH_REDIRECT_URI: "${GOOGLE_OAUTH_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}"
+  GOOGLE_OAUTH_SCOPES: "${GOOGLE_OAUTH_SCOPES:-openid,email,profile,https://www.googleapis.com/auth/yt-analytics.readonly,https://www.googleapis.com/auth/youtube.readonly}"
+  YOUTUBE_API_KEY: "${YOUTUBE_API_KEY:-}"
+  YOUTUBE_DAILY_QUOTA_UNITS: "${YOUTUBE_DAILY_QUOTA_UNITS:-10000}"
+  YOUTUBE_QUOTA_SAFETY_RATIO: "${YOUTUBE_QUOTA_SAFETY_RATIO:-0.9}"
+  AI_PROVIDER: "${AI_PROVIDER:-gemini}"
+  GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+  GEMINI_MODEL_DEFAULT: "${GEMINI_MODEL_DEFAULT:-gemini-2.0-flash}"
+  GEMINI_MODEL_VISION: "${GEMINI_MODEL_VISION:-gemini-2.0-flash}"
+  AI_TIMEOUT_SECONDS: "${AI_TIMEOUT_SECONDS:-45}"
+  AI_MAX_RETRIES: "${AI_MAX_RETRIES:-3}"
+  AI_RPM_LIMIT: "${AI_RPM_LIMIT:-10}"
+  AI_MONTHLY_TOKEN_BUDGET: "${AI_MONTHLY_TOKEN_BUDGET:-2000000}"
+  OAUTH_TOKEN_ENC_KEY: "${OAUTH_TOKEN_ENC_KEY:-}"
+  OAUTH_TOKEN_ENC_KEY_ID: "${OAUTH_TOKEN_ENC_KEY_ID:-v1}"
+  FEATURE_MOCK_MODE: "${FEATURE_MOCK_MODE:-true}"
+  FEATURE_CHANNEL_ANALYTICS: "${FEATURE_CHANNEL_ANALYTICS:-true}"
+  FEATURE_COMPETITOR_MODE: "${FEATURE_COMPETITOR_MODE:-true}"
+  FEATURE_THUMBNAIL_VISION: "${FEATURE_THUMBNAIL_VISION:-false}"
+  RATE_LIMIT_PER_MINUTE: "${RATE_LIMIT_PER_MINUTE:-120}"
+  RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-20}"
+  JOB_EXECUTOR: "${JOB_EXECUTOR:-worker}"
+  REDIS_URL: "${REDIS_URL:-}"
+  RATE_LIMIT_FAIL_CLOSED: "${RATE_LIMIT_FAIL_CLOSED:-false}"
+  STORAGE_BACKEND: "${STORAGE_BACKEND:-local}"
+  STORAGE_LOCAL_DIR: "${STORAGE_LOCAL_DIR:-./var/storage}"
+  STORAGE_S3_BUCKET: "${STORAGE_S3_BUCKET:-}"
+  STORAGE_S3_REGION: "${STORAGE_S3_REGION:-}"
+  STORAGE_S3_ENDPOINT: "${STORAGE_S3_ENDPOINT:-}"
+  MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
+  EMAIL_BACKEND: "${EMAIL_BACKEND:-console}"
+  EMAIL_FROM: "${EMAIL_FROM:-no-reply@localhost}"
+  FFMPEG_BINARY: "${FFMPEG_BINARY:-ffmpeg}"
+  FFPROBE_BINARY: "${FFPROBE_BINARY:-ffprobe}"
+  VIDEO_ENGINE_MAX_SECONDS: "${VIDEO_ENGINE_MAX_SECONDS:-7200}"
 
 services:
   db:
@@ -8,8 +63,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-byvia}
-      POSTGRES_DB: ${POSTGRES_DB:-byvia}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-byvia}"
+      POSTGRES_DB: "${POSTGRES_DB:-byvia}"
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
@@ -23,14 +78,13 @@ services:
   migrate:
     build: ./backend
     command: ["alembic", "-c", "alembic.ini", "upgrade", "head"]
-    env_file: .env
     environment:
       # Migration đầu tiên cần role owner để tạo schema; sau 0004 các object thuộc app_migrator
-      MIGRATION_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-byvia}@db:5432/${POSTGRES_DB:-byvia}
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-app_rw_dev_password}
-      APP_AUTH_DB_PASSWORD: ${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}
-      APP_WORKER_DB_PASSWORD: ${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}
-      APP_MIGRATOR_DB_PASSWORD: ${APP_MIGRATOR_DB_PASSWORD:-app_migrator_dev_password}
+      MIGRATION_DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-byvia}@db:5432/${POSTGRES_DB:-byvia}"
+      APP_DB_PASSWORD: "${APP_DB_PASSWORD:-app_rw_dev_password}"
+      APP_AUTH_DB_PASSWORD: "${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}"
+      APP_WORKER_DB_PASSWORD: "${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}"
+      APP_MIGRATOR_DB_PASSWORD: "${APP_MIGRATOR_DB_PASSWORD:-app_migrator_dev_password}"
     depends_on:
       db:
         condition: service_healthy
@@ -39,11 +93,12 @@ services:
   api:
     build: ./backend
     restart: unless-stopped
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}
-      AUTH_DATABASE_URL: postgresql+asyncpg://app_auth:${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}@db:5432/${POSTGRES_DB:-byvia}
-      APP_ENV: ${APP_ENV:-development}
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      AUTH_DATABASE_URL: "postgresql+asyncpg://app_auth:${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      # Cố ý rỗng: API không được có credential migration
+      MIGRATION_DATABASE_URL: ""
     ports:
       - "8000:8000"
     depends_on:
@@ -56,11 +111,11 @@ services:
     build: ./backend
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
-    env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}
-      WORKER_DATABASE_URL: postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}
-      APP_ENV: ${APP_ENV:-development}
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      MIGRATION_DATABASE_URL: ""
     # Worker không mở HTTP nên không dùng healthcheck của image (kiểm tra cổng 8000)
     healthcheck:
       test: ["CMD", "python", "-c", "import sys;sys.exit(0 if b'app.worker' in open('/proc/1/cmdline','rb').read() else 1)"]

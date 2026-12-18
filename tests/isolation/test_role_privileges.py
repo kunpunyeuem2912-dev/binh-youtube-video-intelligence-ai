@@ -194,8 +194,22 @@ async def test_app_migrator_can_run_ddl_for_future_migrations():
 
 
 async def test_app_migrator_is_still_subject_to_rls():
-    """Chủ sở hữu bảng vẫn bị RLS chặn (FORCE ROW LEVEL SECURITY)."""
+    """Chủ sở hữu bảng vẫn bị RLS chặn (FORCE ROW LEVEL SECURITY).
+
+    Bảng phải có dữ liệu thật, nếu không assertion `count == 0` là vô nghĩa.
+    """
     await _seed()
+    admin = create_async_engine(os.environ["MIGRATION_DATABASE_URL"])
+    async with admin.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO channels (tenant_id, youtube_channel_id, title) "
+                "VALUES (:t, 'UCforceRlsProbe000000000', 'Kênh riêng của tenant A')"
+            ),
+            {"t": TENANT_A},
+        )
+    await admin.dispose()
+
     engine = _engine("MIGRATOR_DATABASE_URL")
     async with engine.begin() as conn:
         channels = (await conn.execute(text("SELECT count(*) FROM channels"))).scalar()
@@ -203,3 +217,85 @@ async def test_app_migrator_is_still_subject_to_rls():
     await engine.dispose()
     assert channels == 0
     assert users == 0
+
+
+async def test_all_tenant_tables_force_rls():
+    """Mọi bảng có RLS phải bật FORCE, nếu không chủ bảng (app_migrator) đọc được hết."""
+    engine = _engine("MIGRATION_DATABASE_URL")
+    async with engine.begin() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT relname FROM pg_class WHERE relkind = 'r' "
+                    "AND relnamespace = 'public'::regnamespace "
+                    "AND relrowsecurity AND NOT relforcerowsecurity ORDER BY 1"
+                )
+            )
+        ).scalars()
+        missing = list(rows)
+    await engine.dispose()
+    assert missing == [], f"Bảng chưa FORCE RLS: {missing}"
+
+
+async def test_app_roles_cannot_set_role_or_escalate():
+    """Không role ứng dụng nào được đổi role/session authorization."""
+    admin = create_async_engine(os.environ["MIGRATION_DATABASE_URL"])
+    async with admin.begin() as conn:
+        grants = (
+            await conn.execute(
+                text(
+                    "SELECT g.rolname || ' -> ' || m.rolname FROM pg_auth_members am "
+                    "JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles m ON m.oid = am.member "
+                    "WHERE g.rolname LIKE 'app!_%' OR m.rolname LIKE 'app!_%' ESCAPE '!'"
+                )
+            )
+        ).scalars()
+        grants = list(grants)
+    await admin.dispose()
+    assert grants == [], f"Role ứng dụng không được cấp membership: {grants}"
+
+    for env_key in ("DATABASE_URL", "AUTH_DATABASE_URL", "WORKER_DATABASE_URL"):
+        engine = _engine(env_key)
+        for target in ("app_definer", "app_migrator", "postgres"):
+            with pytest.raises(ProgrammingError):
+                async with engine.begin() as conn:
+                    await conn.execute(text(f'SET ROLE "{target}"'))
+        with pytest.raises(ProgrammingError):
+            async with engine.begin() as conn:
+                await conn.execute(text('SET SESSION AUTHORIZATION "app_definer"'))
+        await engine.dispose()
+
+
+async def test_app_roles_cannot_create_objects_in_public_schema():
+    """Không tạo được hàm/bảng giả trong `public` để che hàm policy."""
+    for env_key in ("DATABASE_URL", "AUTH_DATABASE_URL", "WORKER_DATABASE_URL"):
+        engine = _engine(env_key)
+        for sql in (
+            "CREATE TABLE public.evil_probe (id int)",
+            "CREATE FUNCTION public.app_authorized_tenant_ids() RETURNS SETOF uuid "
+            "LANGUAGE sql AS 'SELECT gen_random_uuid()'",
+            "CREATE SCHEMA evil_probe",
+        ):
+            with pytest.raises(ProgrammingError):
+                async with engine.begin() as conn:
+                    await conn.execute(text(sql))
+        await engine.dispose()
+
+
+async def test_policy_functions_cannot_be_shadowed_by_temp_function():
+    """Hàm policy là schema-qualified/OID-bound: hàm tạm không đánh lừa được RLS."""
+    await _seed()
+    engine = _engine("DATABASE_URL")
+    async with engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.user_id', :u, false)"), {"u": str(USER_B)})
+        await conn.execute(text("SELECT set_config('app.tenant_id', :t, false)"), {"t": str(TENANT_A)})
+        await conn.execute(
+            text(
+                "CREATE FUNCTION pg_temp.app_authorized_tenant_ids() RETURNS SETOF uuid "
+                f"LANGUAGE sql AS 'SELECT ''{TENANT_A}''::uuid'"
+            )
+        )
+        await conn.execute(text("SET search_path = pg_temp, public"))
+        rows = (await conn.execute(text("SELECT count(*) FROM memberships"))).scalar()
+    await engine.dispose()
+    assert rows == 0, "Hàm tạm đã che được hàm policy — RLS bị vô hiệu"
