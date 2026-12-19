@@ -12,6 +12,7 @@ from fastapi import APIRouter, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app import APP_VERSION
 from app.api.v1.router import api_router
 from app.api.v1.routers.health import router as health_router
 from app.api.v1.routers.metrics import router as metrics_router
@@ -19,7 +20,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import ROLE_WORKER, dispose_engine, get_engine, get_session_factory, verify_runtime_role
-from app.services import maintenance
+from app.services import maintenance, request_metrics
 
 logger = logging.getLogger("app.request")
 SECURITY_HEADERS = {
@@ -45,7 +46,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Bình YouTube Video Intelligence AI",
-        version="0.1.0",
+        version=APP_VERSION,
         description="API phân tích video YouTube đa tenant (Phase 1: nền tảng).",
         lifespan=lifespan,
     )
@@ -87,8 +88,17 @@ def create_app() -> FastAPI:
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         request.state.request_id = request_id
         started = time.perf_counter()
-        response = await call_next(request)
-        duration_ms = int((time.perf_counter() - started) * 1000)
+        request_metrics.inc_in_flight()
+        try:
+            response = await call_next(request)
+        finally:
+            request_metrics.dec_in_flight()
+        elapsed = time.perf_counter() - started
+        duration_ms = int(elapsed * 1000)
+        if request.url.path != "/metrics":
+            # Route template, không phải URL thật: giữ số series cố định theo số endpoint.
+            route = getattr(request.scope.get("route"), "path", None) or "unmatched"
+            request_metrics.observe(request.method, route, response.status_code, elapsed)
         response.headers["X-Request-ID"] = request_id
         for header, value in SECURITY_HEADERS.items():
             response.headers.setdefault(header, value)

@@ -578,3 +578,55 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 1. Chạy `ops_drill.py` định kỳ trên staging (chưa có lịch tự động).
 2. IaC cho bucket production thay vì chạy `tools/storage_policy.py` bằng tay.
 3. Kiểm thử tải cho `/health/ready` và `/metrics`.
+
+## 18. Phase 7 — Milestone 1: Observability (Prometheus + Alertmanager + Grafana) — 2026-12-19
+
+### 18.1 Việc đã làm
+
+| Hạng mục | File chính |
+|---|---|
+| Metric HTTP trong tiến trình (counter + histogram, chặn cardinality) | `backend/app/services/request_metrics.py`, middleware trong `backend/app/main.py` |
+| Metric probe DB/storage, tổng luỹ kế backup/drill, tài nguyên tiến trình | `backend/app/services/metrics.py` |
+| Stack Prometheus + Alertmanager + Grafana (profile `obs`, OSS) | `docker-compose.yml`, `infra/observability/` |
+| 14 luật cảnh báo hạ tầng | `infra/observability/prometheus/rules/byvia.yml` |
+| Dashboard 28 panel, provision tự động | `infra/observability/grafana/dashboards/byvia-overview.json` |
+| Runbook giám sát | `OPERATIONS_CHECKLIST.md` §8, `infra/observability/README.md` |
+| Test | `tests/unit/test_request_metrics.py` (7), `tests/integration/test_metrics_endpoint.py` (+4) |
+
+### 18.2 Bằng chứng thực thi (stack thật, không mock)
+
+| Kiểm chứng | Kết quả đo được |
+|---|---|
+| `docker compose --profile obs up -d` | `prometheus`, `alertmanager`, `grafana` Up; Prometheus `/-/ready` = "Prometheus Server is Ready." |
+| Prometheus targets | `byvia-api up`, `prometheus up` |
+| Luật cảnh báo nạp | 5 nhóm, **14 luật**, health `ok` toàn bộ |
+| Grafana provisioning | datasource `Prometheus` uid `byvia-prometheus`; dashboard `BYVIA — Vận hành tổng quan` 28 panel (API `/api/dashboards/uid/byvia-overview`) |
+| Metric mới trên `/metrics` | `byvia_db_up 1`, `byvia_storage_up 1`, `byvia_metrics_db_error 0`, `byvia_process_uptime_seconds`, `byvia_http_requests_total{method="GET",route="/health",status="200"}` |
+| Đối chiếu dashboard ↔ metric | 21 metric dùng trong dashboard, tất cả có trong `/metrics` |
+| **DB chết thật** (`docker stop byvia-db-1`) | `/metrics` vẫn **200** với `byvia_db_up 0`, `byvia_metrics_db_error 1`; không bịa `byvia_backup_age_seconds` |
+| Cảnh báo bắn thật (DB tắt 2m50s) | Prometheus: `firing ByviaDatabaseDown critical` (activeAt `04:21:31Z`); Alertmanager `/api/v2/alerts`: `active ByviaDatabaseDown critical` (count 1) |
+| Luật tỉ lệ lỗi ăn dữ liệu thật | `sum(rate(byvia_http_requests_total{status=~"5.."}[10m])) / total` = **0.0514** → `ByviaApiHighErrorRate` `pending` đúng như thiết kế |
+| Hồi phục | `docker start byvia-db-1` + `tools/repair_dev_credentials.py` → `/health/ready` 200, `byvia_db_up 1`, `ByviaDatabaseDown` về `inactive` |
+| Truy vấn qua Grafana (không chỉ Prometheus) | `POST /api/ds/query` với datasource `byvia-prometheus`, `byvia_db_up` → `1` |
+| Cardinality histogram | 3 series `byvia_http_requests_total`, 24 series `byvia_http_request_duration_seconds_bucket` (8 bucket × 3 nhóm nhãn) |
+| Test toàn bộ với S3 thật | **411 passed, 2 skipped** (2 test cần Redis), exit 0 |
+| `mypy app` / `ruff check` / `ruff format --check` | 72 file mypy sạch; ruff sạch; 135 file format chuẩn |
+| `tools/check_docs_consistency.py` | **2801 kiểm tra PASS** |
+
+### 18.3 Giới hạn đã biết (ghi rõ để không hiểu sai số liệu)
+
+| Giới hạn | Ảnh hưởng | Cách xử lý |
+|---|---|---|
+| Counter/histogram HTTP nằm trong tiến trình API | Chỉ đúng khi API chạy 1 uvicorn worker (compose hiện tại) | Tăng worker thì chuyển `prometheus_client` multiprocess hoặc scrape từng worker |
+| Prometheus giữ 15 ngày | Không có lịch sử dài hạn | Tăng `--storage.tsdb.retention.time` hoặc remote storage |
+| Alertmanager receiver rỗng | Chưa gửi ra ngoài | Nối webhook/email trong `alertmanager.yml`; app đã tự gửi email/webhook/Slack cho backup/storage/restore |
+| Cảnh báo DB down làm mất series backup/drill | Alert backup tự `inactive` khi DB chết | Đã có `ByviaDatabaseDown` làm cảnh báo gốc; cố ý không ghi 0 giả |
+| Port Prometheus 9091 | 9090 trên host đã dùng cho `s3mock` | Đổi mapping nếu môi trường khác |
+| Chạy test suite trên cluster dev đổi mật khẩu role DB | API/worker dev mất kết nối (`password authentication failed`) | Chạy `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi `docker compose restart api worker`; đã có trong `OPERATIONS_CHECKLIST.md` §8.5 |
+
+### 18.4 Việc tiếp theo (Milestone 2–4)
+
+1. IaC cho bucket production (Terraform/OpenTofu) + drift check so với `tools/storage_policy.py`.
+2. Lịch chạy `tools/ops_drill.py` tự động trên staging và lưu kết quả.
+3. Kiểm thử tải `/health/ready`, `/metrics`; đo latency/throughput/tài nguyên; mô phỏng DB/storage sự cố.
+4. Nối receiver thật cho Alertmanager (webhook/email) và kiểm chứng nhận được cảnh báo ngoài Prometheus.

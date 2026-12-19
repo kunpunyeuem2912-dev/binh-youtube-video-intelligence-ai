@@ -138,3 +138,59 @@ async def test_metrics_also_available_under_api_prefix(client):
     response = await client.get("/api/v1/metrics")
     assert response.status_code == 200
     assert "byvia_backup_age_seconds" in response.text
+
+
+async def test_metrics_reports_db_and_storage_probes(client):
+    body = (await client.get("/metrics")).text
+    assert _sample(body, "byvia_db_up") == 1.0
+    assert _sample(body, "byvia_metrics_db_error") == 0.0
+    assert _sample(body, "byvia_storage_up") == 1.0
+    assert _sample(body, "byvia_db_probe_duration_seconds") is not None
+    assert _sample(body, "byvia_storage_probe_duration_seconds") is not None
+
+
+async def test_metrics_reports_process_and_build_info(client):
+    body = (await client.get("/metrics")).text
+    assert 'byvia_build_info{env="test"' in body or "byvia_build_info{" in body
+    assert _sample(body, "byvia_process_uptime_seconds") is not None
+    assert _sample(body, "byvia_process_resident_memory_bytes") is not None
+    assert _sample(body, "byvia_process_start_time_seconds") is not None
+
+
+async def test_metrics_has_histogram_type_once_and_http_series_after_requests(client):
+    from app.services import request_metrics
+
+    request_metrics.reset()
+    await client.get("/api/v1/health")
+    await client.get("/api/v1/health")
+
+    body = (await client.get("/metrics")).text
+    assert body.count("# TYPE byvia_http_request_duration_seconds histogram") == 1
+    # Nhãn là template của route (`/health`), không phải URL đầy đủ người dùng gọi.
+    assert 'byvia_http_requests_total{method="GET",route="/health",status="200"}' in body
+    assert 'byvia_http_request_duration_seconds_count{method="GET",route="/health"}' in body
+    # Nhãn in theo thứ tự alphabet nên `le` đứng trước.
+    assert 'byvia_http_request_duration_seconds_bucket{le="+Inf",method="GET",route="/health"}' in body
+    assert _sample(body, "byvia_http_in_flight") is not None
+    assert _sample(body, "byvia_http_metrics_overflow_series") == 0.0
+
+
+async def test_metrics_keeps_responding_when_database_is_unreachable(client):
+    """DB chết: `/metrics` vẫn 200 với `byvia_db_up 0` để Prometheus còn báo động."""
+    from app.core.config import get_settings
+    from app.services import metrics
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    engine = create_async_engine("postgresql+asyncpg://x:y@127.0.0.1:1/khong_ton_tai")
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            samples = await metrics.collect(session, get_settings())
+    finally:
+        await engine.dispose()
+
+    by_name = {sample.name: sample for sample in samples}
+    assert by_name["byvia_db_up"].value == 0.0
+    assert by_name["byvia_metrics_db_error"].value == 1.0
+    # Không bịa số 0 cho số liệu backup khi không đọc được DB
+    assert "byvia_backup_age_seconds" not in by_name

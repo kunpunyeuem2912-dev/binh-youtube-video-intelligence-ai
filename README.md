@@ -36,6 +36,7 @@ Nền tảng SaaS đa người dùng phân tích video YouTube, do **Master Dire
 ├── integrations/      # Google OAuth, YouTube Data API, YouTube Analytics (Phase 2)
 ├── tests/             # unit, integration, isolation (Phase 1+)
 ├── tools/             # kiểm tra tài liệu, seed mock, restore_storage, ops_drill
+├── infra/observability/  # Prometheus + Alertmanager + Grafana (profile `obs`)
 └── docs/              # ADR, runbook
 ```
 
@@ -230,6 +231,22 @@ docker compose --profile backup run --rm backup python -m app.backup_worker --on
 Bucket thiếu hoặc mất quyền → `503` kèm `storage: "error"` và `storage_detail` nêu đúng bucket/lỗi
 (ví dụ `bucket backup 'byvia-x' chưa tồn tại`). Kết quả probe được cache
 `STORAGE_HEALTH_CACHE_SECONDS` giây để load balancer không gọi S3 mỗi request.
+
+### Giám sát: Prometheus + Alertmanager + Grafana (profile `obs`)
+
+```bash
+docker compose --profile obs up -d
+curl -s http://127.0.0.1:9091/api/v1/targets   # byvia-api: up
+curl -s http://127.0.0.1:9091/api/v1/rules     # 14 luật cảnh báo
+open http://127.0.0.1:3001                     # dashboard "BYVIA — Vận hành tổng quan"
+```
+
+Ba dịch vụ chỉ bind `127.0.0.1`, đều là OSS miễn phí. `/metrics` phơi số liệu backup, restore drill,
+DB/storage, request (counter + histogram độ trễ) và tài nguyên tiến trình. Chi tiết danh mục metric,
+ngưỡng cảnh báo, cách nối kênh nhận và giới hạn miễn phí: `infra/observability/README.md`.
+
+Khi DB chết, `/metrics` vẫn trả `200` với `byvia_db_up 0` (không chết theo DB), để Prometheus còn
+bắn được `ByviaDatabaseDown`.
 
 ### Khoá phụ thuộc
 

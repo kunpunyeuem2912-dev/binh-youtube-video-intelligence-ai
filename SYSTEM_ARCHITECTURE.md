@@ -96,6 +96,7 @@ flowchart TB
 | `integrations/` | Google OAuth 2.0, YouTube Data API v3, YouTube Analytics API, quota accounting | httpx, google-auth (tuỳ chọn) | 2 |
 | `tests/` | Unit + integration + isolation test đa tenant + contract test agent | pytest, httpx AsyncClient, testcontainers (tuỳ chọn) | 1+ |
 | `tools/` | Script kiểm tra nhất quán tài liệu, seed dữ liệu mock | Python stdlib | 0+ |
+| `infra/observability/` | Prometheus scrape `/metrics`, 14 luật cảnh báo, Alertmanager, dashboard Grafana (profile `obs`, chỉ bind loopback) | Prometheus, Alertmanager, Grafana OSS | 7 |
 | `docs/` | ADR, runbook, hướng dẫn triển khai | Markdown | 1+ |
 | `backend/app/backup_worker.py` | Scheduler backup ra đích ngoài (`file://`/`s3://`), advisory lock chống chạy chồng, retention, cảnh báo email khi lỗi | Python asyncio, boto3, smtplib | 5 |
 | `backend/app/services/storage.py` | Trừu tượng object storage (local/S3, SSE, ranh giới tenant), probe sức khoẻ có cache cho readiness | boto3 | 5 |

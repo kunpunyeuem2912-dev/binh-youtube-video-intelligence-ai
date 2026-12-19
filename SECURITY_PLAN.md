@@ -272,6 +272,12 @@ Quy tắc:
 | RESTORE_DRILL_WORK_DIR | Thư mục tạm khi diễn tập restore | no |
 | RESTORE_DRILL_KEEP_DIRS | Số thư mục drill giữ lại | no |
 | RESTORE_DRILL_ALLOW_PRODUCTION | Cho phép diễn tập restore ở production (mặc định chặn) | no |
+| GRAFANA_ADMIN_USER | Tài khoản admin Grafana (profile `obs`) | no |
+| GRAFANA_ADMIN_PASSWORD | Mật khẩu admin Grafana; rỗng = `admin` chỉ dùng cho dev, production bắt buộc đặt | yes |
+| GRAFANA_ROOT_URL | URL công khai của Grafana để sinh link trong email cảnh báo | no |
+| GRAFANA_SMTP_ENABLED | Bật gửi email cảnh báo từ Grafana | no |
+| GRAFANA_SMTP_FROM | Địa chỉ người gửi của Grafana (phải có domain đầy đủ) | no |
+| GRAFANA_SMTP_SKIP_VERIFY | Bỏ kiểm chứng chỉ TLS khi SMTP nội bộ tự ký | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |

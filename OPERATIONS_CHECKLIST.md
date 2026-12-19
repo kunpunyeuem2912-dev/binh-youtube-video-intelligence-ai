@@ -191,3 +191,65 @@ Không có lỗi nào bị bỏ qua: cả 7 lỗi đều đã sửa hoặc đã 
 | 13 | FR-3 và FR-4 dùng chung alert key nên lượt thứ hai bị cooldown, drill báo FAIL sai | Trung bình | Drill đặt `ALERT_COOLDOWN_MINUTES=0`; cooldown vẫn được kiểm chứng riêng bằng test tích hợp |
 | 14 | `.env.example` thiếu 17 biến mới (alert/metrics/maintenance/restore drill) | Trung bình | Bổ sung vào `.env.example` + bảng biến trong `SECURITY_PLAN.md` |
 | 15 | Tài liệu chưa có 4 bảng vận hành và 3 endpoint mới | Trung bình | Cập nhật `DATABASE_SCHEMA.md` (22 bảng), `API_SPECIFICATION.md` (51 endpoint); thêm kiểm tra catalog ↔ ORM |
+
+## 8. Runbook giám sát (Prometheus + Alertmanager + Grafana) — Phase 7
+
+### 8.1 Kiểm tra nhanh (mỗi ca trực)
+
+```bash
+docker compose --profile obs ps                        # 3 container obs phải Up
+curl -s http://127.0.0.1:9091/-/ready                  # Prometheus ready
+curl -s http://127.0.0.1:9091/api/v1/targets \
+  | python3 -c "import json,sys;[print(t['labels']['job'],t['health']) for t in json.load(sys.stdin)['data']['activeTargets']]"
+curl -s http://127.0.0.1:9091/api/v1/alerts | python3 -m json.tool   # cảnh báo đang chờ/bắn
+curl -s http://127.0.0.1:9093/api/v2/alerts | python3 -m json.tool   # Alertmanager đã nhận
+```
+
+Nếu `byvia-api` không `up`: kiểm tra container `api`, `GET /metrics` trực tiếp, rồi xem log.
+
+### 8.2 Ý nghĩa cảnh báo và bước đầu tiên
+
+| Alert | Nghĩa | Bước đầu tiên |
+|---|---|---|
+| `ByviaApiDown` | Prometheus không scrape được API | `docker compose ps api`; `curl -s localhost:8000/metrics`; xem log `api` |
+| `ByviaDatabaseDown` | `SELECT 1` lỗi | `docker compose ps db`; `pg_isready`; kiểm tra đĩa `df -h` |
+| `ByviaStorageDown` | bucket/thư mục không dùng được | `GET /health/ready` xem `storage_detail`; kiểm tra `STORAGE_*`, quyền, dung lượng |
+| `ByviaMetricsCannotReadDatabase` | `/metrics` không đọc được bảng vận hành | Thường đi kèm DB down; xem log `metrics.db_collect_failed` |
+| `ByviaBackupStale` | backup quá cũ hoặc chưa có bản nào | `docker compose --profile backup run --rm backup python -m app.backup_worker --once` |
+| `ByviaBackupFailures` | có lượt backup lỗi trong 1h | Đọc `backup_runs.error`, log `backup.failed`; sửa nguyên nhân rồi chạy lại |
+| `ByviaBackupSlow` | lượt gần nhất > 30 phút | Kiểm tra dung lượng và băng thông tới đích ngoài |
+| `ByviaRestoreDrillOverdue` | chưa diễn tập restore 8 ngày | Bật `RESTORE_DRILL_ENABLED=true` hoặc chạy drill tay |
+| `ByviaRestoreDrillFailed` | drill thất bại trong 24h | **Coi là sự cố dữ liệu**: kiểm tra bản backup, chạy `tools/restore_storage.py --verify-only` |
+| `ByviaApiHighErrorRate` | >5% request 5xx trong 10 phút | Xem log `http.request` theo `status`/`route`, log exception |
+| `ByviaApiSlowP95` | p95 > 1.5s | So `byvia_db_probe_duration_seconds`, storage probe, AI gateway |
+| `ByviaApiInFlightSaturation` | >50 request đồng thời | Kiểm tra job nặng/backlog; cân nhắc scale |
+| `ByviaMetricsCardinalityOverflow` | chạm trần series HTTP | Xem route mới, nâng `MAX_SERIES` nếu cần |
+| `ByviaAlertDeliveryFailures` | kênh cảnh báo của app lỗi | Kiểm tra SMTP/webhook/Slack — mất kênh này là mất người trực |
+
+### 8.3 Sau sự cố
+
+1. Xác nhận `byvia_db_up`, `byvia_storage_up` về 1 và `up{job="byvia-api"}` = 1.
+2. Xác nhận cảnh báo chuyển `inactive` (`/api/v1/alerts`).
+3. Nếu sự cố liên quan dữ liệu: chạy `tools/ops_drill.py` và drill restore trước khi mở lại dịch vụ.
+4. Ghi lại thời điểm, alert name, hành động vào log sự cố của tổ chức.
+
+### 8.4 Giới hạn đã biết
+
+- Prometheus giữ dữ liệu 15 ngày (`--storage.tsdb.retention.time=15d`); cần lịch sử dài hơn thì tăng retention hoặc đẩy sang remote storage.
+- Metric request nằm trong tiến trình API: chỉ chính xác khi chạy **một** uvicorn worker.
+- Alertmanager mặc định không gửi đi đâu (receiver rỗng) — phải nối webhook/email của bạn.
+
+### 8.5 Sự cố hay gặp: API mất kết nối DB sau khi chạy test suite
+
+Test tích hợp dùng chung cluster Postgres dev và **đặt lại mật khẩu role** (`app_rw`, `app_auth`,
+`app_worker`, `app_migrator`). Sau khi chạy `pytest`, API/worker đang chạy bằng `.env` sẽ báo
+`password authentication failed`. Khắc phục:
+
+```bash
+sudo .venv/bin/python tools/repair_dev_credentials.py   # đồng bộ mật khẩu role + khoá RLS theo .env
+docker compose restart api worker
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/health/ready   # 200
+```
+
+Triệu chứng trên monitoring: `byvia_db_up 0`, `ByviaDatabaseDown` firing, trong khi container `db`
+vẫn `healthy`. Đây là lỗi môi trường dev, **không** phải sự cố dữ liệu production.

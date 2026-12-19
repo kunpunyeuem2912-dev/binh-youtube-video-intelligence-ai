@@ -203,8 +203,80 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # ---------------------------------------------------------------------------
+  # Observability (Phase 7, profile `obs`): Prometheus + Alertmanager + Grafana OSS.
+  #   docker compose --profile obs up -d
+  #   Prometheus  http://127.0.0.1:9091   (chỉ bind loopback; 9090 đã dùng cho s3mock)
+  #   Alertmanager http://127.0.0.1:9093
+  #   Grafana     http://127.0.0.1:3001  (admin / ${GRAFANA_ADMIN_PASSWORD:-admin})
+  # Không có dịch vụ trả phí; dữ liệu nằm trong volume `prometheus-data`/`grafana-data`.
+  # ---------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["obs"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      - api
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    profiles: ["obs"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./infra/observability/alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    profiles: ["obs"]
+    restart: unless-stopped
+    environment:
+      # Mật khẩu chỉ dùng cho dev; production đặt GRAFANA_ADMIN_PASSWORD trong .env.
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:-http://localhost:3001}"
+      # Email cảnh báo của Grafana dùng lại cấu hình SMTP của ứng dụng (nếu có)
+      GF_SMTP_ENABLED: "${GRAFANA_SMTP_ENABLED:-false}"
+      GF_SMTP_HOST: "${SMTP_HOST:-}:${SMTP_PORT:-587}"
+      GF_SMTP_USER: "${SMTP_USER:-}"
+      GF_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      # Grafana từ chối địa chỉ không có domain đầy đủ (vd `no-reply@localhost`), nên tách biến riêng.
+      GF_SMTP_FROM_ADDRESS: "${GRAFANA_SMTP_FROM:-byvia-alerts@example.com}"
+      GF_SMTP_FROM_NAME: "BYVIA"
+      GF_SMTP_SKIP_VERIFY: "${GRAFANA_SMTP_SKIP_VERIFY:-false}"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
   storage:
   backups:
   restore-drills:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
