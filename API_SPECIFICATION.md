@@ -34,9 +34,11 @@
 }
 ```
 
-Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `FEATURE_DISABLED`, `INTERNAL_ERROR`.
+Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `FEATURE_DISABLED`, `MAINTENANCE_MODE`, `INTERNAL_ERROR`.
 
-Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL_ALREADY_EXISTS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `LAST_OWNER`, `INVITATION_NOT_FOUND`, `INVITATION_EMAIL_MISMATCH`, `INVITATION_EXPIRED`, `OAUTH_CONNECTION_REQUIRED`, `OAUTH_STATE_INVALID`, `INVALID_YOUTUBE_URL`, `VIDEO_NOT_FOUND_OR_PRIVATE`, `UPLOAD_TOO_LARGE`, `UNSUPPORTED_TRANSCRIPT_FORMAT`, `ANALYSIS_RUNNING`, `ACCOUNT_DISABLED`, `TENANT_SUSPENDED`, `TOKEN_STALE`, `MEMBERSHIP_INACTIVE`, `ROLE_NOT_INVITABLE`, `INVITATION_NOT_PENDING`, `REFRESH_TOKEN_REUSE`, `REFRESH_TOKEN_EXPIRED`.
+`503 STORAGE_UNAVAILABLE`: bản ghi báo cáo tồn tại nhưng nội dung không đọc được từ kho lưu trữ (file bị xoá, volume chưa gắn). API **không** trả `markdown` rỗng vì như vậy là báo cáo giả hoàn chỉnh.
+
+Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL_ALREADY_EXISTS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `LAST_OWNER`, `INVITATION_NOT_FOUND`, `INVITATION_EMAIL_MISMATCH`, `INVITATION_EXPIRED`, `OAUTH_CONNECTION_REQUIRED`, `OAUTH_STATE_INVALID`, `INVALID_YOUTUBE_URL`, `VIDEO_NOT_FOUND_OR_PRIVATE`, `UPLOAD_TOO_LARGE`, `UNSUPPORTED_TRANSCRIPT_FORMAT`, `ANALYSIS_RUNNING`, `ANALYSIS_STALE`, `ACCOUNT_DISABLED`, `TENANT_SUSPENDED`, `TOKEN_STALE`, `MEMBERSHIP_INACTIVE`, `ROLE_NOT_INVITABLE`, `INVITATION_NOT_PENDING`, `REFRESH_TOKEN_REUSE`, `REFRESH_TOKEN_EXPIRED`.
 
 ### 1.4 Header phản hồi
 
@@ -69,9 +71,12 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | ID | Method | Path | Auth | Tenant scope | Tables | Mô tả |
 |---|---|---|---|---|---|---|
 | SYS-01 | GET | `/health` | public | none | - | Liveness, không chạm DB |
-| SYS-02 | GET | `/health/ready` | public | none | - | Readiness: DB + cấu hình provider AI |
+| SYS-02 | GET | `/health/ready` | public | none | - | Readiness 3 tầng: DB + migration head + storage thật (S3 `head_bucket` / thư mục local); lỗi nào cũng trả `503` |
 | SYS-03 | GET | `/meta/limits` | access | current | `usage_ledger` | Giới hạn free tier và quota còn lại |
 | SYS-04 | GET | `/admin/audit-logs` | admin | all (đọc) | `audit_logs` | Nhật ký kiểm toán, chỉ platform admin |
+| SYS-05 | GET | `/metrics` | public | none | `backup_runs`, `restore_drills` | Prometheus text: backup tuổi/số lượt, restore drill, alert, request. `METRICS_TOKEN` đặt thì bắt buộc Bearer |
+| SYS-06 | GET | `/admin/ops/status` | admin | all (đọc) | `backup_runs`, `restore_drills`, `alert_deliveries`, `ops_flags` | Trạng thái vận hành: backup gần nhất, drill, storage, cảnh báo, cửa sổ bảo trì |
+| SYS-07 | POST | `/admin/ops/maintenance` | admin | all (ghi) | `ops_flags` | Mở/đóng cửa sổ bảo trì có hạn; gate trả `503 MAINTENANCE_MODE` cho route nghiệp vụ |
 | AUTH-01 | POST | `/auth/register` | public | none → tạo mới | `users`, `tenants`, `memberships`, `refresh_tokens`, `audit_logs` | Đăng ký, tạo tenant + membership owner |
 | AUTH-02 | POST | `/auth/login` | public | none | `users`, `refresh_tokens`, `audit_logs` | Đăng nhập email/mật khẩu |
 | AUTH-03 | POST | `/auth/refresh` | refresh_cookie | chọn tenant | `users`, `memberships`, `refresh_tokens` | Xoay access token, kiểm tra membership |
@@ -117,7 +122,7 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | RPT-04 | GET | `/reports/{report_id}/export` | access | current | `reports` | Tải file export (watermark nếu mock) |
 | USG-01 | GET | `/usage/summary` | access | current | `usage_ledger`, `analyses` | Token, quota, số analysis theo kỳ |
 
-Tổng: **48 endpoint**.
+Tổng: **51 endpoint**.
 
 ## 3. Đặc tả chi tiết các endpoint trọng yếu
 
@@ -222,6 +227,14 @@ data: {"analysis_id":"uuid","partial":false}
 
 Heartbeat `: ping` mỗi 15s. Đóng stream khi analysis ở trạng thái cuối. Client reconnect bằng `Last-Event-ID`.
 
+### 3.6b ANL-05 `GET /analyses/{analysis_id}/runs`
+
+Mỗi phần tử: `{id, agent_key, step_no, status, attempt, resumed, skip_reason, error_code, error_message,
+tokens_in, tokens_out, duration_ms, started_at, finished_at}`.
+
+`resumed=true` nghĩa là bước được lấy lại từ checkpoint của lần chạy trước (job `analysis.run` bị thử lại):
+không gọi lại LLM, `tokens_in/tokens_out = 0`, và không tạo artifact mới.
+
 ### 3.7 ANL-08 `GET /analyses/{analysis_id}/artifacts`
 
 ```json
@@ -249,10 +262,51 @@ Bất biến: mọi `finding.kind in ("observed","derived")` phải có `evidenc
 
 Body: `{"token": "<token trong email>"}`. Điều kiện: user đã đăng nhập, `users.email` khớp `invitations.email`, invitation `status='pending'` và chưa hết hạn. Kết quả: tạo `memberships` với role trong invitation, set `invitations.status='accepted'`, audit `member.invited_joined`. Lỗi: `404 INVITATION_NOT_FOUND`, `409 INVITATION_EMAIL_MISMATCH`, `409 INVITATION_EXPIRED`.
 
+### 3.8b `GET /analyses/{analysis_id}/report` (nội dung báo cáo)
+
+Trả `{report, markdown, data_mode}`. `markdown` được đọc từ `reports.storage_path` (storage local/S3, không lưu trong DB).
+
+| Tình huống | Kết quả |
+|---|---|
+| Chưa có báo cáo | `404 NOT_FOUND` |
+| Có bản ghi, thiếu file trong storage | `503 STORAGE_UNAVAILABLE` (không trả chuỗi rỗng) |
+| Báo cáo mock | `markdown` mở đầu bằng cảnh báo `DỮ LIỆU MOCK`, `report.watermark = "mock"` |
+
 ### 3.9 RPT-04 `GET /reports/{report_id}/export`
 
 Query: `?format=markdown|json|pdf` (pdf → `501 FEATURE_DISABLED` cho tới Phase 6).
 Response: `200` file, `Content-Disposition: attachment`. Nếu `watermark='mock'` → thêm dòng đầu `> ⚠️ DỮ LIỆU MÔ PHỎNG — KHÔNG PHẢI SỐ LIỆU THẬT`.
+
+### 3.9b SYS-02 `GET /health/ready` (readiness 3 tầng)
+
+Kiểm tra: DB (`SELECT 1`), migration head, và **storage thật**. Storage lỗi → `503` để orchestrator
+ngừng đẩy traffic (không hạ cấp thành cảnh báo).
+
+Phản hồi `200`:
+
+```json
+{"status": "ok", "database": "ok", "database_detail": null,
+ "migrations": "0009", "storage": "ok", "storage_detail": null}
+```
+
+Phản hồi `503` khi **database không truy cập được** (không được hạ thành `500`):
+
+```json
+{"status": "error", "database": "error",
+ "database_detail": "OperationalError: connection refused", "migrations": null,
+ "storage": "ok", "storage_detail": null}
+```
+
+Phản hồi `503` khi bucket thiếu hoặc mất quyền:
+
+```json
+{"status": "error", "database": "ok", "migrations": "0009", "storage": "error",
+ "storage_detail": "bucket 'byvia-backups' chưa tồn tại — tạo bucket hoặc kiểm tra STORAGE_S3_BUCKET"}
+```
+
+- `storage_detail` chỉ nêu bucket/đường dẫn và loại lỗi; không chứa credential.
+- Kết quả probe được cache `STORAGE_HEALTH_CACHE_SECONDS` giây.
+- Bảng mã lỗi chi tiết: `SECURITY_PLAN.md` §22.2.
 
 ### 3.10 SYS-03 `GET /meta/limits`
 

@@ -24,6 +24,10 @@
 | P6 | Analytics & đối thủ | OAuth Analytics, 3 agent analytics/đối thủ, so sánh | 6–8 ngày | Chưa bắt đầu |
 | P7 | Hardening & triển khai | Bảo mật, hiệu năng, observability, deploy 0đ | 4–6 ngày | Chưa bắt đầu |
 
+Ghi chú tiến độ (2026-12-18): P1 xong; P4 (frontend lõi) đã làm trước theo yêu cầu và đã kiểm bằng trình duyệt;
+độ tin cậy runtime của P3 (checkpoint resume, sweeper analysis kẹt) và hạ tầng lưu trữ của P5/P7 (S3 thật, khoá phụ
+thuộc, backup/restore) đã hoàn thành sớm — xem `TASK_TRACKER.md` §12–§14.
+
 Tổng ước lượng: **39–54 ngày làm việc** cho một người. Có thể rút ngắn nếu dùng AI agent hỗ trợ code.
 
 ## 3. Chi tiết từng phase
@@ -51,7 +55,7 @@ Tổng ước lượng: **39–54 ngày làm việc** cho một người. Có th
 
 - `backend/app/main.py`: FastAPI app, middleware (request-id, CORS, security headers, body limit, exception handler chuẩn hoá lỗi).
 - Cấu hình `Settings` (pydantic-settings), fail-fast nếu thiếu biến bắt buộc ở production.
-- SQLAlchemy 2.0 models cho **18 bảng**, Alembic `0001_initial` + `0002_rls`.
+- SQLAlchemy 2.0 models cho **22 bảng**, Alembic `0001_initial` + `0002_rls`.
 - Auth: register, login, refresh (rotation + reuse detection trên `refresh_tokens`), logout, forgot/reset password, chấp nhận lời mời.
 - Tenancy: middleware `TenantContext`, dependency `require_role`, repository pattern.
 - Rate limit in-process (thay được bằng Redis sau).

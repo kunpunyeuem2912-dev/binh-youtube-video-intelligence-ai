@@ -34,6 +34,10 @@
 | 16 | `audit_logs` | Nhật ký hành động nhạy cảm | yes | AUTH-01, AUTH-02, AUTH-06, AUTH-07, AUTH-09, AUTH-10, AUTH-11, TEN-02, TEN-04, TEN-05, TEN-07, SYS-04 |
 | 17 | `background_jobs` | Hàng đợi job trong Postgres | yes | ANL-01, ANL-05, ANL-06, CHN-05 |
 | 18 | `refresh_tokens` | Phiên đăng nhập (hash refresh token, xoay vòng) | yes | AUTH-01, AUTH-02, AUTH-03, AUTH-04, AUTH-07 |
+| 19 | `backup_runs` | Mỗi lượt backup object storage (kể cả lượt lỗi) | no | SYS-05, SYS-06 |
+| 20 | `restore_drills` | Mỗi lượt diễn tập restore + kết quả xác minh SHA-256 | no | SYS-05, SYS-06 |
+| 21 | `alert_deliveries` | Mỗi lần gửi cảnh báo (kênh, kết quả) cho cooldown | no | SYS-06 |
+| 22 | `ops_flags` | Cờ vận hành dùng chung (bảo trì, trạng thái xoay khoá) | no | SYS-06, SYS-07 |
 
 ## 3. Chi tiết bảng
 
@@ -230,6 +234,7 @@ CHECK: mode `competitor` yêu cầu `competitor_channel_ids` không rỗng; mode
 | step_no | smallint | NOT NULL | Thứ tự trong plan |
 | status | agent_run_status | NOT NULL DEFAULT 'pending' | |
 | attempt | smallint | NOT NULL DEFAULT 1 | |
+| resumed | boolean | NOT NULL DEFAULT false | `true` khi bước lấy lại từ checkpoint của lần chạy trước |
 | skip_reason | varchar(64) | NULL | Ví dụ `no_analytics_scope` |
 | error_code | varchar(64) | NULL | |
 | error_message | text | NULL | |
@@ -240,7 +245,8 @@ CHECK: mode `competitor` yêu cầu `competitor_channel_ids` không rỗng; mode
 | finished_at | timestamptz | NULL | |
 | created_at | timestamptz | NOT NULL DEFAULT now() | |
 
-Constraints: `UNIQUE (analysis_id, step_no, attempt)`. Index: `idx_agent_runs_analysis (analysis_id)`.
+Constraints: `UNIQUE (analysis_id, step_no, attempt)`. Index: `idx_agent_runs_analysis (analysis_id)`,
+`idx_agent_runs_step_status (analysis_id, step_no, status)` (tra checkpoint khi job thử lại).
 
 ### 3.11 `agent_artifacts`
 
@@ -387,6 +393,75 @@ Index: `idx_jobs_claim (status, run_after)`.
 Constraints: `UNIQUE (token_hash)`. Index: `idx_refresh_tokens_family (family_id)`, `idx_refresh_tokens_user (user_id)`.
 Bất biến: mỗi lần refresh tạo bản ghi mới và set `used_at` cho bản ghi cũ; dùng lại token đã `used_at` → thu hồi toàn bộ `family_id`.
 
+### 3.19 Bảng hạ tầng vận hành (migration `0010`, `0012`)
+
+Bốn bảng **không** có `tenant_id` và **không** bật RLS: chúng chỉ chứa dữ liệu vận hành của nền tảng
+(không có dữ liệu người dùng), chỉ role dịch vụ đọc/ghi được. Quyền: `app_worker` SELECT/INSERT/UPDATE
+(backup, drill, cảnh báo), `app_rw` chỉ SELECT (metrics, ops status), `app_auth` không có quyền,
+`app_migrator` là chủ bảng.
+
+#### `backup_runs`
+
+| Column | Type | Constraints | Ghi chú |
+|---|---|---|---|
+| id | uuid | PK DEFAULT gen_random_uuid() | |
+| run_id | varchar(40) | NOT NULL, UNIQUE | Dạng `byvia-<UTC ISO>` |
+| status | varchar(20) | NOT NULL | `ok`/`failed`/`skipped` |
+| started_at | timestamptz | NOT NULL | |
+| finished_at | timestamptz | NULL | |
+| destination_kind | varchar(10) | NULL | `file` hoặc `s3` |
+| object_count | integer | NULL | Số object đã đẩy |
+| total_bytes | bigint | NULL | |
+| duration_seconds | double precision | NULL | |
+| error | text | NULL | Thông điệp lỗi đã lọc credential |
+| created_at | timestamptz | NOT NULL DEFAULT now() | |
+
+Index: `idx_backup_runs_status_started (status, started_at)` — dùng cho đếm thất bại và tuổi backup.
+
+#### `restore_drills`
+
+| Column | Type | Constraints | Ghi chú |
+|---|---|---|---|
+| id | uuid | PK DEFAULT gen_random_uuid() | |
+| run_id | varchar(40) | NOT NULL | `drill-<UTC ISO>` |
+| source | varchar(300) | NOT NULL | Bản backup được khôi phục (đã bỏ credential) |
+| status | varchar(20) | NOT NULL | `ok`/`failed`/`skipped` |
+| started_at / finished_at | timestamptz | NOT NULL / NULL | |
+| duration_seconds | double precision | NULL | |
+| objects_restored / objects_verified | integer | NULL | Số object tải về / số object khớp SHA-256 |
+| bytes_restored | bigint | NULL | |
+| verified | boolean | NULL | `true` chỉ khi mọi object khớp hash |
+| error | text | NULL | |
+
+Index: `idx_restore_drills_status_started (status, started_at)`.
+
+#### `alert_deliveries`
+
+| Column | Type | Constraints | Ghi chú |
+|---|---|---|---|
+| id | uuid | PK DEFAULT gen_random_uuid() | |
+| alert_key | varchar(120) | NOT NULL | Khoá cảnh báo (`backup.failed`, `backup.stale`, …) |
+| channel | varchar(20) | NOT NULL | `email`/`webhook`/`slack`/`log` |
+| severity | varchar(10) | NOT NULL | `info`/`warning`/`critical` |
+| ok | boolean | NOT NULL | Kết quả gửi (cảnh báo không im lặng) |
+| detail | text | NULL | Lỗi gửi nếu có |
+| created_at | timestamptz | NOT NULL DEFAULT now() | |
+
+Index: `idx_alert_deliveries_key_created (alert_key, created_at)` — dùng cho cooldown.
+
+#### `ops_flags`
+
+| Column | Type | Constraints | Ghi chú |
+|---|---|---|---|
+| id | uuid | PK DEFAULT gen_random_uuid() | |
+| name | varchar(60) | NOT NULL, UNIQUE | `maintenance_mode`, `rls_rotation` |
+| value | jsonb | NOT NULL DEFAULT `{}` | Nội dung cờ (lý do, trạng thái xoay khoá) |
+| expires_at | timestamptz | NULL | Cửa sổ bảo trì tự hết hạn |
+| created_at / updated_at | timestamptz | NOT NULL DEFAULT now() | Trigger `updated_at` chung |
+
+Bất biến: `maintenance_mode` hết hạn thì coi như tắt; gate đọc qua cache 5 giây và cache bị xoá ngay khi
+admin đổi cờ, nên hiệu lực tức thì.
+
 ## 4. Enum chính thức
 
 | Enum | Giá trị | Ghi chú |
@@ -448,6 +523,7 @@ Quy tắc vận hành:
 - `app_rw`/`app_auth`/`app_worker` **không** có `BYPASSRLS`. `app_migrator` sở hữu schema (DDL); từ `0005` mọi bảng
   tenant `FORCE ROW LEVEL SECURITY` nên role này **cũng** bị policy chặn khi đọc dữ liệu (trước `0005` chủ bảng bỏ qua RLS).
   Chỉ `app_definer` (`NOLOGIN`) có `BYPASSRLS` và chỉ dùng được qua các hàm `SECURITY DEFINER` đã liệt kê.
+  Từ `0009`, `app_definer` có thêm `SELECT` trên `analyses` (chỉ để `worker_tenant_ids_with_stale_work` đếm tenant kẹt).
 - Role ứng dụng **không** có `CREATE` trên schema `public` hay trên database (`0005`), nên không tạo được hàm/bảng
   trùng tên để che hàm policy.
 - Mỗi transaction: `SET LOCAL` bốn biến `app.user_id`, `app.tenant_id`, `app.identity_exp`, `app.identity_sig`
@@ -543,7 +619,11 @@ không có đường đọc hàng loạt.
 | `0005_force_rls` | `FORCE ROW LEVEL SECURITY` cho toàn bộ 18 bảng tenant + thu hồi `CREATE` trên schema `public`/database khỏi role ứng dụng |
 | `0006_identity_signing` | Ký HMAC identity context (`app.identity_*`, `app.worker_*`), bảng `app_rls_secret`, xoá nhánh worker đọc mọi tenant, siết thuộc tính role |
 | `0007_harden_tenants_visibility` | `tenants_self_select/update` đòi membership (đóng R-3); ngoại lệ có kiểm soát: tenant rỗng lúc đăng ký, lời mời đang chờ |
-| `0008_seed_limits` | Bảng cấu hình giới hạn free tier (hoặc seed vào `tenants.settings`) — dự kiến Phase 2 |
+| `0008_resume_and_stale_sweep` | `agent_runs.resumed` + index `idx_agent_runs_step_status`; hàm `worker_tenant_ids_with_stale_work(cutoff)` (`SECURITY DEFINER`, chủ `app_definer`, `EXECUTE` cho `app_worker`) để worker tìm tenant có analysis/job kẹt |
+| `0009_definer_analyses_select` | `GRANT SELECT ON analyses TO app_definer` — hàm phát hiện việc kẹt cần đọc `analyses`; hàm chỉ trả `tenant_id` |
+| `0010_ops_monitoring` | Bốn bảng vận hành `backup_runs`, `restore_drills`, `alert_deliveries`, `ops_flags` + quyền `app_worker`/`app_rw` |
+| `0011_rls_dual_key` | `app_rls_secret.previous_secret`/`rotated_at`, hàm `app_identity_signature_matches` chấp nhận 2 khoá (xoay `RLS_SIGNING_KEY` không downtime) |
+| `0012_ops_table_ownership` | Đưa 4 bảng vận hành về chủ `app_migrator` khi `0010` chạy bằng superuser; cấp lại quyền worker/rw |
 
 Alembic: `backend/migrations/`, URL đọc từ `MIGRATION_DATABASE_URL` (không hardcode, không fallback sang `DATABASE_URL`
 của ứng dụng — `backend/migrations/env.py`).

@@ -261,3 +261,39 @@ async def test_role_password_requires_explicit_env_in_production(monkeypatch):
 
     monkeypatch.setenv("APP_AUTH_DB_PASSWORD", "mat-khau-rieng")
     assert module._role_password("APP_AUTH_DB_PASSWORD") == "mat-khau-rieng"
+
+
+async def test_ops_tables_owned_by_migrator_and_not_readable_by_auth():
+    """Bảng vận hành phải thuộc `app_migrator` và không mở cho `app_auth`.
+
+    Migration chạy bằng superuser (dev/CI) từng để bảng thuộc `postgres`; migration 0012 sửa lại.
+    """
+    engine = create_async_engine(os.environ["MIGRATION_DATABASE_URL"])
+    ops_tables = ("backup_runs", "restore_drills", "alert_deliveries", "ops_flags")
+    async with engine.connect() as conn:
+        owners = dict(
+            (
+                await conn.execute(
+                    text(
+                        "SELECT c.relname, pg_get_userbyid(c.relowner) FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = 'public' AND c.relname = ANY(:tables)"
+                    ),
+                    {"tables": list(ops_tables)},
+                )
+            ).all()
+        )
+        auth_grants = (
+            await conn.execute(
+                text(
+                    "SELECT count(*) FROM information_schema.role_table_grants "
+                    "WHERE grantee = 'app_auth' AND table_name = ANY(:tables)"
+                ),
+                {"tables": list(ops_tables)},
+            )
+        ).scalar_one()
+    await engine.dispose()
+
+    assert set(owners) == set(ops_tables), owners
+    assert set(owners.values()) == {"app_migrator"}, owners
+    assert int(auth_grants) == 0

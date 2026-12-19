@@ -100,6 +100,8 @@ class AgentRun(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         agent_run_status_enum, nullable=False, server_default=text("'pending'")
     )
     attempt: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("1"))
+    # Bước lấy lại từ checkpoint của lần chạy trước (job bị thử lại) — không gọi lại LLM.
+    resumed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     skip_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -113,6 +115,7 @@ class AgentRun(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         UniqueConstraint("analysis_id", "step_no", "attempt", name="uq_agent_runs_analysis_step_attempt"),
         Index("idx_agent_runs_analysis", "analysis_id"),
         Index("idx_agent_runs_tenant", "tenant_id"),
+        Index("idx_agent_runs_step_status", "analysis_id", "step_no", "status"),
     )
 
 
