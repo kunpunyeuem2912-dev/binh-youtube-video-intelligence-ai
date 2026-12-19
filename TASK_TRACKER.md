@@ -647,8 +647,8 @@ metric sai, kiểm tra retention, kiểm thử lại toàn bộ.
 | Gửi cảnh báo thật tới kênh nhận | **PASS** | Sink cục bộ nhận webhook `firing` + `resolved` cho `ByviaBackupStale`, `firing` + `resolved` cho `ByviaStorageDown` |
 | Cảnh báo khi DB sự cố | **PASS** | `ByviaDatabaseDown` `firing` (05:21:31Z), `/metrics` 200 với `byvia_db_up 0` |
 | Cảnh báo khi storage sự cố | **PASS** | Dừng `s3mock` → `byvia_storage_up 0`, `/health/ready` 503, `ByviaStorageDown` `firing` (05:21:31Z), Alertmanager `active`; hồi phục → `inactive` + webhook `resolved` |
-| Chặn cấu hình nhiều worker gây sai số | **PASS** | `WEB_CONCURRENCY>1` + `METRICS_HTTP_SERIES=true` → `validate_for_startup` raise; 3 test mới |
-| Công tắc tắt series HTTP | **PASS** | `METRICS_HTTP_SERIES=false` → `/metrics` chỉ còn `byvia_http_metrics_enabled{workers} 0`; 1 test mới; cảnh báo `ByviaHttpMetricsDisabled` |
+| Chặn cấu hình nhiều worker gây sai số | **PASS** | `WEB_CONCURRENCY>1` + `METRICS_HTTP_SERIES=true` → `validate_for_startup` raise; 3 test mới. Kiểm chứng trên image thật: `docker compose run -e WEB_CONCURRENCY=2 api` → `RuntimeError: Cấu hình không hợp lệ...` |
+| Công tắc tắt series HTTP | **PASS** | Trong image thật: `METRICS_HTTP_SERIES=false, WEB_CONCURRENCY=2` → chỉ `byvia_http_metrics_enabled{workers="2"} 0`; bật lại → `{workers="1"} 1` và có series HTTP; 1 test mới; cảnh báo `ByviaHttpMetricsDisabled` |
 | Kế hoạch multiprocess | **PASS** | `docs/adr/0001-prometheus-multiprocess.md` (8 bước, tiêu chí nghiệm thu, phương án đã loại) |
 | Retention và dung lượng | **PASS** | `storage.tsdb.retention.time=15d`, `storage.tsdb.retention.size=2GiB` (đã xác nhận qua `/api/v1/status/flags`); 822 series, 1.6 MB đĩa sau ~1 giờ |
 | Prometheus targets | **PASS** | `byvia-api=up`, `prometheus=up` |
@@ -682,6 +682,7 @@ metric sai, kiểm tra retention, kiểm thử lại toàn bộ.
 5. **Silence/notification log** nằm trong `infra/observability/data/alertmanager` (bind mount, gitignore) — chưa backup.
 6. **Chưa có IaC** cho bucket S3 production và chưa có lịch chạy `tools/ops_drill.py`.
 7. **s3mock mất dữ liệu sau restart** (retain=false): sau `docker start byvia-s3mock-1` phải tạo lại bucket, nếu không `byvia_storage_up` = 0.
+8. **R-7 vẫn còn**: chạy toàn bộ `pytest` sẽ đặt lại mật khẩu role cấp cluster; API đang chạy vẫn sống nhờ pool nhưng **tạo lại container sẽ lỗi `password authentication failed`**. Trước khi recreate: `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi `docker compose restart api worker`. Đã gặp lại đúng lúc rebuild image trong vòng này và đã khắc phục.
 
 ### 19.4 Việc tiếp theo (Milestone 2)
 
