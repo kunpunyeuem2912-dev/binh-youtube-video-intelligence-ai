@@ -856,6 +856,9 @@ def check_fr3(ctx: Ctx) -> str:
             "BACKUP_S3_SECRET_KEY": "s3mock",
             "BACKUP_ALERT_EMAIL": "ops@example.com",
             "EMAIL_BACKEND": "console",
+            # FR-3 và FR-4 dùng cùng alert key `backup.failed`; tắt cooldown để mỗi lượt thật sự gửi.
+            # Cooldown được kiểm chứng riêng ở tests/integration/test_backup_monitor.py.
+            "ALERT_COOLDOWN_MINUTES": "0",
         },
     )
     assert result.returncode == 1, f"backup lỗi phải trả exit 1, nhận {result.returncode}"
@@ -886,6 +889,7 @@ def check_fr4(ctx: Ctx) -> str:
             "SMTP_HOST": gateway,
             "SMTP_PORT": str(catcher.port),
             "SMTP_SECURITY": "none",
+            "ALERT_COOLDOWN_MINUTES": "0",
         }
         args: list[str] = []
         for key, value in env.items():

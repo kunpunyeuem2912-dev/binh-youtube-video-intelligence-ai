@@ -250,11 +250,28 @@ Quy tắc:
 | BACKUP_WORK_DIR | Thư mục tạm chứa bản backup trước khi đẩy đi | no |
 | BACKUP_RETENTION_DAYS | Số ngày giữ bản backup cũ trước khi dọn | no |
 | BACKUP_ALERT_EMAIL | Email nhận cảnh báo khi backup thất bại (rỗng = chỉ ghi log) | no |
+| BACKUP_MAX_AGE_HOURS | Tuổi tối đa của bản backup gần nhất trước khi cảnh báo "backup quá cũ" | no |
 | BACKUP_S3_REGION | Region của bucket backup (tài khoản riêng) | no |
 | BACKUP_S3_ENDPOINT | Endpoint bucket backup (R2/MinIO) | no |
 | BACKUP_S3_ACCESS_KEY | Access key bucket backup (để trống ở `.env.example`) | yes |
 | BACKUP_S3_SECRET_KEY | Secret key bucket backup (để trống ở `.env.example`) | yes |
 | BACKUP_S3_SSE | Mã hoá object khi đẩy backup (`AES256`; rỗng = tắt) | no |
+| ALERT_CHANNELS | Kênh cảnh báo: `email`, `webhook`, `slack` (rỗng = chỉ ghi log) | no |
+| ALERT_WEBHOOK_URL | Webhook nhận JSON cảnh báo; production bắt buộc https | yes |
+| ALERT_WEBHOOK_SECRET | Khoá HMAC ký body webhook (`X-BYVIA-Signature-256`) | yes |
+| ALERT_WEBHOOK_TIMEOUT_SECONDS | Timeout gọi webhook | no |
+| SLACK_WEBHOOK_URL | Incoming webhook Slack khi `ALERT_CHANNELS` có `slack` | yes |
+| ALERT_COOLDOWN_MINUTES | Không gửi lặp cùng cảnh báo trong khoảng này | no |
+| METRICS_ENABLED | Bật endpoint `/metrics` | no |
+| METRICS_TOKEN | Bearer token cho `/metrics` (rỗng = không yêu cầu; production nên đặt ≥ 16 ký tự) | yes |
+| MAINTENANCE_MODE | Bật cửa sổ bảo trì bằng env (cờ DB `ops_flags` được ưu tiên) | no |
+| MAINTENANCE_MESSAGE | Thông điệp trả về khi đang bảo trì | no |
+| RLS_MAINTENANCE_WINDOW | Khung giờ UTC được xoay `RLS_SIGNING_KEY` (`daily 02:00-04:00`, `Sun 02:00-04:00`) | no |
+| RESTORE_DRILL_ENABLED | Bật scheduler diễn tập restore | no |
+| RESTORE_DRILL_INTERVAL_HOURS | Khoảng cách giữa hai lượt diễn tập restore | no |
+| RESTORE_DRILL_WORK_DIR | Thư mục tạm khi diễn tập restore | no |
+| RESTORE_DRILL_KEEP_DIRS | Số thư mục drill giữ lại | no |
+| RESTORE_DRILL_ALLOW_PRODUCTION | Cho phép diễn tập restore ở production (mặc định chặn) | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |
@@ -631,3 +648,26 @@ uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --
 4. Diễn tập phục hồi từ chính bản vừa đẩy:
    `python3 tools/restore_storage.py --src <đích>/<run_id> --verify-only`
 5. Nếu backup hỏng quá 2×`BACKUP_INTERVAL_HOURS`, coi là sự cố dữ liệu: thông báo khách và kiểm tra dung lượng/credential.
+
+## 23. Vòng 8 — bảo trì, ops admin, cảnh báo đa kênh, xoay khoá (2026-12-19)
+
+### 23.1 Kiểm soát mới
+
+| Kiểm soát | Cách làm | Vì sao an toàn |
+|---|---|---|
+| Cổng bảo trì | Middleware đọc cờ `ops_flags.maintenance_mode` qua cache 5 giây, cache bị xoá ngay khi admin đổi cờ; route nghiệp vụ trả `503 MAINTENANCE_MODE` + `Retry-After` | Chỉ chặn đường ghi/đọc nghiệp vụ; `/health/*`, `/metrics` vẫn 200 để LB và Prometheus hoạt động. Cờ hết hạn tự tắt nên không khoá hệ thống vĩnh viễn |
+| Ops admin API | `GET /api/v1/admin/ops/status`, `POST /api/v1/admin/ops/maintenance` yêu cầu platform admin (`require_role`) | Không lộ dữ liệu tenant (chỉ trạng thái vận hành); ghi `audit_logs` khi đổi cờ |
+| Cảnh báo đa kênh | `ALERT_CHANNELS` (console/email/webhook/slack); webhook ký HMAC-SHA256 body bằng `ALERT_WEBHOOK_SECRET`, header `X-BYVIA-Signature-256` | Bên nhận xác minh được nguồn gửi; production bắt buộc `https`; cooldown theo `alert_deliveries` chống ngập kênh |
+| Không rò credential trong cảnh báo | `error` của backup/drill được lọc trước khi ghi DB và gửi đi | Tránh đẩy DSN/khoá vào email/webhook |
+| Xoay `RLS_SIGNING_KEY` | Hai khoá (`secret`, `previous_secret`), hàm xác minh chấp nhận cả hai; `tools/rls_rotate.py` có cửa sổ bảo trì, `verify`, `finalize`, `rollback` | Không có thời điểm policy trả 0 dòng; công cụ chỉ in fingerprint, không in khoá |
+| Bucket có versioning + lifecycle | `tools/storage_policy.py apply/verify` | Chống xoá nhầm (khôi phục theo `VersionId`), dọn upload dở; `verify` chứng minh khôi phục được thật |
+| `/metrics` có thể đặt token | `METRICS_ENABLED`, `METRICS_TOKEN` (Bearer) | Mặc định mở trong mạng nội bộ; production nên đặt token để tránh lộ số liệu vận hành |
+
+### 23.2 Bất biến đã kiểm chứng
+
+- Cờ bảo trì có hiệu lực **ngay** sau khi admin đổi (test `test_maintenance_toggle_takes_effect_immediately`).
+- `/health/ready` trả 503 khi bảo trì, `/metrics` vẫn 200 (test + đo HTTP thật).
+- Bảng vận hành thuộc `app_migrator`, không bảng nào bật `BYPASSRLS`, `app_auth` không đọc được
+  (test `test_ops_tables_owned_by_migrator_and_not_readable_by_auth`).
+- `prepare` của `rls_rotate` ngoài cửa sổ bảo trì bị từ chối và **không** thay khoá (đo fingerprint trước/sau).
+- Chữ ký webhook dùng đúng tên header `X-BYVIA-Signature-256` (test `tests/integration/test_alerting_webhook.py`).

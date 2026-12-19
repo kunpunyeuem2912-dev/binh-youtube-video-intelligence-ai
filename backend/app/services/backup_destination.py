@@ -206,8 +206,96 @@ async def prune_destination(
     return {"removed_runs": removed, "kept_runs": kept}
 
 
+async def list_runs(settings: Any, destination: BackupDestination) -> list[str]:
+    """Tên các bản backup hiện có ở đích, mới nhất trước (chỉ tên dạng `byvia-<timestamp>`)."""
+    if destination.kind == "file":
+        assert destination.path is not None
+        root = destination.path
+        if not root.is_dir():
+            return []
+
+        def _list() -> list[str]:
+            return sorted(
+                (entry.name for entry in root.iterdir() if entry.is_dir() and run_moment(entry.name)),
+                reverse=True,
+            )
+
+        return await asyncio.to_thread(_list)
+
+    client = _s3_client(settings)
+    prefix = f"{destination.prefix}/" if destination.prefix else ""
+
+    def _list_s3() -> list[str]:
+        names: set[str] = set()
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=destination.bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                name = item["Key"][len(prefix) :].split("/", 1)[0]
+                if run_moment(name) is not None:
+                    names.add(name)
+        return sorted(names, reverse=True)
+
+    try:
+        return await asyncio.to_thread(_list_s3)
+    except Exception as exc:  # noqa: BLE001 - chuẩn hoá lỗi hạ tầng
+        raise StorageError(f"không liệt kê được backup trên S3: {exc}") from exc
+
+
+async def download_run(
+    settings: Any, destination: BackupDestination, name: str, target_dir: Path
+) -> dict[str, Any]:
+    """Tải một bản backup về `target_dir` để kiểm tra/phục hồi (không ghi vào storage chính)."""
+    if run_moment(name) is None:
+        raise StorageError(f"tên bản backup không hợp lệ: {name}")
+    root = Path(target_dir).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+
+    if destination.kind == "file":
+        assert destination.path is not None
+        source = destination.path / name
+        if not source.is_dir():
+            raise StorageError(f"không thấy bản backup {name} ở {destination.path}")
+
+        def _copy() -> int:
+            shutil.copytree(source, root, dirs_exist_ok=True)
+            return sum(1 for path in root.rglob("*") if path.is_file())
+
+        files = await asyncio.to_thread(_copy)
+        return {"files": files, "location": str(root)}
+
+    client = _s3_client(settings)
+    # Prefix phải có "/" cuối: thiếu nó thì key "byvia-...Zextra/..." cũng khớp và
+    # relative path bắt đầu bằng "/" (ghi ra ngoài thư mục đích).
+    prefix = _object_key(destination.prefix, name, "") + "/"
+
+    def _download() -> int:
+        count = 0
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=destination.bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                relative = item["Key"][len(prefix) :]
+                if not relative or relative.startswith("/") or ".." in relative.split("/"):
+                    raise StorageError(f"key không an toàn trong bản backup {name}: {item['Key']}")
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                body = client.get_object(Bucket=destination.bucket, Key=item["Key"])["Body"].read()
+                target.write_bytes(body)
+                count += 1
+        return count
+
+    try:
+        files = await asyncio.to_thread(_download)
+    except Exception as exc:  # noqa: BLE001
+        raise StorageError(f"không tải được bản backup {name}: {exc}") from exc
+    if not files:
+        raise StorageError(f"bản backup {name} không có object nào trên S3")
+    return {"files": files, "location": str(root)}
+
+
 __all__ = [
     "BackupDestination",
+    "download_run",
+    "list_runs",
     "parse_destination",
     "prune_destination",
     "push_backup",

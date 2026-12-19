@@ -34,7 +34,7 @@
 }
 ```
 
-Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `FEATURE_DISABLED`, `INTERNAL_ERROR`.
+Mã lỗi cấp cao: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `UPSTREAM_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, `FEATURE_DISABLED`, `MAINTENANCE_MODE`, `INTERNAL_ERROR`.
 
 `503 STORAGE_UNAVAILABLE`: bản ghi báo cáo tồn tại nhưng nội dung không đọc được từ kho lưu trữ (file bị xoá, volume chưa gắn). API **không** trả `markdown` rỗng vì như vậy là báo cáo giả hoàn chỉnh.
 
@@ -74,6 +74,9 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | SYS-02 | GET | `/health/ready` | public | none | - | Readiness 3 tầng: DB + migration head + storage thật (S3 `head_bucket` / thư mục local); lỗi nào cũng trả `503` |
 | SYS-03 | GET | `/meta/limits` | access | current | `usage_ledger` | Giới hạn free tier và quota còn lại |
 | SYS-04 | GET | `/admin/audit-logs` | admin | all (đọc) | `audit_logs` | Nhật ký kiểm toán, chỉ platform admin |
+| SYS-05 | GET | `/metrics` | public | none | `backup_runs`, `restore_drills` | Prometheus text: backup tuổi/số lượt, restore drill, alert, request. `METRICS_TOKEN` đặt thì bắt buộc Bearer |
+| SYS-06 | GET | `/admin/ops/status` | admin | all (đọc) | `backup_runs`, `restore_drills`, `alert_deliveries`, `ops_flags` | Trạng thái vận hành: backup gần nhất, drill, storage, cảnh báo, cửa sổ bảo trì |
+| SYS-07 | POST | `/admin/ops/maintenance` | admin | all (ghi) | `ops_flags` | Mở/đóng cửa sổ bảo trì có hạn; gate trả `503 MAINTENANCE_MODE` cho route nghiệp vụ |
 | AUTH-01 | POST | `/auth/register` | public | none → tạo mới | `users`, `tenants`, `memberships`, `refresh_tokens`, `audit_logs` | Đăng ký, tạo tenant + membership owner |
 | AUTH-02 | POST | `/auth/login` | public | none | `users`, `refresh_tokens`, `audit_logs` | Đăng nhập email/mật khẩu |
 | AUTH-03 | POST | `/auth/refresh` | refresh_cookie | chọn tenant | `users`, `memberships`, `refresh_tokens` | Xoay access token, kiểm tra membership |
@@ -119,7 +122,7 @@ Mã lỗi nghiệp vụ dùng trong `details.code` của từng endpoint: `EMAIL
 | RPT-04 | GET | `/reports/{report_id}/export` | access | current | `reports` | Tải file export (watermark nếu mock) |
 | USG-01 | GET | `/usage/summary` | access | current | `usage_ledger`, `analyses` | Token, quota, số analysis theo kỳ |
 
-Tổng: **48 endpoint**.
+Tổng: **51 endpoint**.
 
 ## 3. Đặc tả chi tiết các endpoint trọng yếu
 

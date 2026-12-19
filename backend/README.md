@@ -14,7 +14,7 @@ backend/
 │   │   ├── router.py        # gộp router
 │   │   └── routers/         # health, meta, auth, tenants
 │   ├── db/                  # base (Base + 12 enum + mixin), session (RLS), deps (auth/tenant/RBAC)
-│   ├── models/              # models (18 bảng): identity, youtube, analysis, ops
+│   ├── models/              # models (22 bảng): identity, youtube, analysis, ops
 │   ├── schemas/             # common, auth, tenant
 │   └── services/            # auth, tenancy, usage (quota), jobs, audit, email, storage
 ├── migrations/

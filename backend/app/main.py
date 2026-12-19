@@ -8,14 +8,18 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import APIRouter, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
-from app.core.config import get_settings
+from app.api.v1.routers.health import router as health_router
+from app.api.v1.routers.metrics import router as metrics_router
+from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
-from app.db.session import dispose_engine, get_engine, verify_runtime_role
+from app.db.session import ROLE_WORKER, dispose_engine, get_engine, get_session_factory, verify_runtime_role
+from app.services import maintenance
 
 logger = logging.getLogger("app.request")
 SECURITY_HEADERS = {
@@ -55,6 +59,28 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
+    async def maintenance_gate(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Chặn route nghiệp vụ trong cửa sổ bảo trì, vẫn cho health/metrics đi qua."""
+        path = request.url.path
+        if not maintenance.is_allowed_path(path):
+            window = await _maintenance_window(settings)
+            if window["enabled"]:
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={
+                        "error": {
+                            "code": "MAINTENANCE_MODE",
+                            "message": settings.MAINTENANCE_MESSAGE,
+                            "details": {"until": window["until"], "reason": window["reason"]},
+                        }
+                    },
+                    headers={"Retry-After": "300"},
+                )
+        return await call_next(request)
+
+    @app.middleware("http")
     async def request_context(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
@@ -79,7 +105,22 @@ def create_app() -> FastAPI:
 
     register_exception_handlers(app)
     app.include_router(api_router, prefix="/api/v1")
+    root_router = APIRouter(include_in_schema=False)
+    root_router.include_router(health_router)
+    root_router.include_router(metrics_router)
+    app.include_router(root_router)
     return app
+
+
+async def _maintenance_window(settings: Settings) -> dict[str, object]:
+    """Đọc cờ bảo trì qua cache của service (ngắn, có invalidate khi admin đổi cờ)."""
+    try:
+        async with get_session_factory(ROLE_WORKER)() as session:
+            window = await maintenance.cached_state(session, settings)
+    except Exception as exc:  # noqa: BLE001 - DB lỗi thì ưu tiên phục vụ, không chặn toàn hệ thống
+        logger.warning("maintenance.check_failed", extra={"error": str(exc)[:200]})
+        window = {"enabled": settings.MAINTENANCE_MODE, "reason": "env", "until": None}
+    return window
 
 
 app = create_app()

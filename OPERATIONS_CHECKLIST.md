@@ -106,7 +106,9 @@ Kiểm chứng tự động đi kèm: CI 4/4 job xanh, **326 test passed** (run 
 | DB không sẵn sàng | `/health/ready` → `503`, `database=error`, `database_detail` | Kiểm tra container `db`, dung lượng đĩa, `pg_stat_activity`; API tự phục hồi khi DB lên lại |
 | Storage lỗi | `503`, `storage=error` + `storage_detail` | Tạo bucket/khôi phục quyền; xoá cache bằng restart API nếu cần đo lại ngay |
 | Worker chết | Analysis kẹt `queued`/`running` | `docker compose up -d worker`; job còn trong DB nên được nhận lại; quá `ANALYSIS_STALE_MINUTES` thì sweeper đánh dấu lại |
-| Backup thất bại | log `backup.failed`, email cảnh báo, `last_status.json` | Sửa đích (bucket/quyền/đĩa), chạy lại `python -m app.backup_worker --once` |
+| Backup thất bại | log `backup.failed`, email/webhook cảnh báo, `last_status.json`, `byvia_backup_runs_total{status="failed"}` | Sửa đích (bucket/quyền/đĩa), chạy lại `python -m app.backup_worker --once` |
+| Backup quá cũ | `byvia_backup_stale 1`, cảnh báo `backup.stale` | Xem `GET /api/v1/admin/ops/status`, kiểm tra scheduler `BACKUP_ENABLED`, chạy backup tay |
+| Cần nâng cấp schema | cần chặn ghi trong lúc migrate | `POST /api/v1/admin/ops/maintenance {"enabled": true, "minutes": 15, "reason": "..."}`; route nghiệp vụ trả `503 MAINTENANCE_MODE`, health/metrics vẫn 200 |
 | Nghi lộ khoá | log bất thường, cảnh báo CI secret-scan | Xoay theo §2, thu hồi refresh token (`refresh_tokens`), kiểm tra `audit_logs` |
 | Mất storage | báo cáo 503 | Restore theo §4 rồi mở lại traffic |
 
@@ -128,6 +130,20 @@ STORAGE_LOCAL_DIR=/tmp/restore-drill .venv/bin/python tools/restore_storage.py -
 Khuyến nghị: chạy `--verify-only` hàng tuần, restore thật vào thư mục tạm hàng tháng, và ghi lại
 thời gian hoàn thành để biết RTO thực tế.
 
+### 4.1 Diễn tập tự động (`app.restore_drill_worker`)
+
+Đặt `RESTORE_DRILL_ENABLED=true` để worker chạy drill theo `RESTORE_DRILL_INTERVAL_HOURS` (mặc định 168h):
+tải bản backup mới nhất từ đích ngoài, so SHA-256 từng object với manifest, ghi `restore_drills`, gửi
+cảnh báo khi lệch, và giữ `RESTORE_DRILL_KEEP_DIRS` thư mục tạm. Production bị chặn trừ khi đặt
+`RESTORE_DRILL_ALLOW_PRODUCTION=true` (tránh tải dữ liệu thật về máy không được phép).
+
+```bash
+docker compose run --rm --no-deps worker python -m app.restore_drill_worker --once
+```
+
+Kết quả xem ở `GET /api/v1/admin/ops/status` (mục `restore_drill`) hoặc metrics
+`byvia_restore_drill_last_objects_verified`.
+
 ## 5. Lỗi phát hiện trong diễn tập và cách khắc phục
 
 | # | Lỗi | Mức | Khắc phục |
@@ -146,8 +162,32 @@ Không có lỗi nào bị bỏ qua: cả 7 lỗi đều đã sửa hoặc đã 
 
 ## 6. Việc chưa làm (chuyển Phase 7)
 
-- Metric Prometheus: tuổi bản backup, số lần backup lỗi, thời gian restore.
-- Diễn tập restore tự động theo lịch (cron) thay vì chạy tay.
-- Versioning + lifecycle cho bucket backup (P5-R2).
-- Cảnh báo đa kênh (webhook/Slack) ngoài email.
 - Kiểm thử tải/độ trễ readiness dưới tải cao.
+- Đưa `ops_drill.py` vào lịch chạy định kỳ trên staging (hiện chạy tay trước mỗi lần phát hành).
+- IaC cho bucket production (Terraform/OpenTofu) thay vì chạy `tools/storage_policy.py` bằng tay.
+- Dashboard Grafana dựng sẵn (hiện chỉ có endpoint `/metrics`).
+
+## 7. Vòng hardening trước Phase 7 — đã làm và kiểm chứng (2026-12-19)
+
+| Hạng mục | Công cụ / endpoint | Bằng chứng chạy thật |
+|---|---|---|
+| Metrics Prometheus | `GET /metrics` (`METRICS_ENABLED`, `METRICS_TOKEN`) | `byvia_backup_runs_total{status="failed"} 3`, `byvia_backup_age_seconds 520.28`, `byvia_backup_stale 0`, `byvia_restore_drill_last_objects_verified 2` |
+| Cảnh báo đa kênh | `app/services/alerting.py`, `alert_deliveries` | Email SMTP thật nhận được (drill FR-4); webhook ký `X-BYVIA-Signature-256` kiểm bằng test tích hợp; cooldown đọc từ DB |
+| Diễn tập restore tự động | `app/restore_drill_worker.py` | Drill thật: "2 object khớp SHA-256 trong 0.0s" |
+| Cửa sổ bảo trì | `POST /api/v1/admin/ops/maintenance` + middleware | Bật cờ → request kế tiếp trả `503 MAINTENANCE_MODE` + `Retry-After: 300`; `/health/ready` 503; `/metrics` 200; tắt cờ → 200 ngay |
+| Trạng thái vận hành | `GET /api/v1/admin/ops/status` | Trả backup gần nhất, drill, storage, cảnh báo, cờ bảo trì; chỉ platform admin |
+| Xoay `RLS_SIGNING_KEY` 2 khoá | `tools/rls_rotate.py` | `plan` khớp fingerprint; `verify` chấp nhận cả 2 khoá; `prepare` ngoài cửa sổ bị từ chối và không đổi khoá |
+| Versioning + lifecycle bucket | `tools/storage_policy.py` | `apply` + `verify` trên S3Mock: 8 PASS / 0 FAIL, khôi phục đúng phiên bản cũ theo `VersionId` |
+| Diễn tập vận hành đầy đủ | `tools/ops_drill.py` | **20 PASS / 0 FAIL** (BK-0…5, SEC-1…6, RDY-1…4, FR-1…4) |
+| Chống lệch tài liệu | `tools/check_docs_consistency.py` | 2736 kiểm tra, gồm so catalog bảng với `Base.metadata` của ORM |
+
+### 7.1 Lỗi phát hiện trong vòng này
+
+| # | Lỗi | Mức | Khắc phục |
+|---|---|---|---|
+| 10 | Bảng vận hành của migration `0010` thuộc `postgres` (superuser) thay vì `app_migrator` → test RLS đỏ | Cao | Migration `0012_ops_table_ownership` + test hồi quy trong `tests/integration/test_migrations.py` |
+| 11 | Cache cờ bảo trì 10 giây nằm trong `main.py` nên bật cờ qua API vẫn cho request đi qua | Cao | Cache chuyển vào `app/services/maintenance.py` + `invalidate_cache()`; test "bật cờ → chặn ngay" |
+| 12 | Header chữ ký webhook viết sai `X-BYYA-Signature-256` | Trung bình | Đổi thành `X-BYVIA-Signature-256` (code, test, `.env.example`, `SECURITY_PLAN.md`) |
+| 13 | FR-3 và FR-4 dùng chung alert key nên lượt thứ hai bị cooldown, drill báo FAIL sai | Trung bình | Drill đặt `ALERT_COOLDOWN_MINUTES=0`; cooldown vẫn được kiểm chứng riêng bằng test tích hợp |
+| 14 | `.env.example` thiếu 17 biến mới (alert/metrics/maintenance/restore drill) | Trung bình | Bổ sung vào `.env.example` + bảng biến trong `SECURITY_PLAN.md` |
+| 15 | Tài liệu chưa có 4 bảng vận hành và 3 endpoint mới | Trung bình | Cập nhật `DATABASE_SCHEMA.md` (22 bảng), `API_SPECIFICATION.md` (51 endpoint); thêm kiểm tra catalog ↔ ORM |

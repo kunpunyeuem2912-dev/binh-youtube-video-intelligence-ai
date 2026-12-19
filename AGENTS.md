@@ -252,3 +252,26 @@ Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật my
   + `uv==0.14.0`, nếu không PyPI ra bản vá là CI đỏ dù không ai sửa code.
 - Sau khi chạy `pytest`, mật khẩu role DB dev bị đặt lại → chạy
   `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi restart api/worker.
+
+## 10. Vận hành & hardening trước Phase 7 (vòng 8)
+
+- `GET /metrics` (Prometheus text) và `GET /api/v1/admin/ops/status` + `POST /api/v1/admin/ops/maintenance`
+  là bộ ba quan sát/điều khiển vận hành. Cờ bảo trì nằm ở bảng `ops_flags`; cache đọc trong
+  `app/services/maintenance.py` **phải** bị xoá bằng `invalidate_cache()` sau khi admin đổi cờ, nếu không
+  request vẫn đi qua trong vài giây (đã từng là lỗi H-2).
+- Bốn bảng vận hành (`backup_runs`, `restore_drills`, `alert_deliveries`, `ops_flags`) **không** có
+  `tenant_id` và không bật RLS. Nếu migration tạo chúng bằng superuser thì phải `ALTER TABLE ... OWNER TO
+  app_migrator` (xem `0012_ops_table_ownership`) nếu không test cấm `BYPASSRLS`/ownership sẽ đỏ.
+- Cảnh báo: `ALERT_CHANNELS` chọn kênh, cooldown theo `alert_deliveries` (cùng `alert.key` trong
+  `ALERT_COOLDOWN_MINUTES` sẽ bị bỏ qua). Webhook ký HMAC body, header đúng là `X-BYVIA-Signature-256`.
+  Khi viết drill/test dùng lại cùng alert key, đặt `ALERT_COOLDOWN_MINUTES=0`, đừng nới cooldown trong code.
+- `tools/rls_rotate.py` xoay `RLS_SIGNING_KEY` theo 2 khoá; `prepare` từ chối ngoài `RLS_MAINTENANCE_WINDOW`
+  (UTC) trừ khi `--force`. `tools/storage_policy.py` bật versioning + lifecycle và `verify` khôi phục thật
+  theo `VersionId`.
+- `tools/check_docs_consistency.py` so catalog bảng trong `DATABASE_SCHEMA.md` với `Base.metadata` của ORM
+  (job `docs` phải `pip install -r backend/requirements.txt`). Thêm bảng/endpoint mà không cập nhật tài liệu
+  sẽ làm CI đỏ — đây là chủ ý.
+- CI lint phủ cả `tools/` (`ruff check backend tests tools`); viết script vận hành cũng phải qua ruff.
+- Test suite local chạy đủ đường S3 bằng S3Mock:
+  `TEST_S3_ENDPOINT=http://127.0.0.1:9090 TEST_S3_ACCESS_KEY=s3mock TEST_S3_SECRET_KEY=s3mock pytest`.
+  Hai test rate-limit cần `TEST_REDIS_URL` (compose local không có Redis; CI có).

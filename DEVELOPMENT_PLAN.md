@@ -55,7 +55,7 @@ Tổng ước lượng: **39–54 ngày làm việc** cho một người. Có th
 
 - `backend/app/main.py`: FastAPI app, middleware (request-id, CORS, security headers, body limit, exception handler chuẩn hoá lỗi).
 - Cấu hình `Settings` (pydantic-settings), fail-fast nếu thiếu biến bắt buộc ở production.
-- SQLAlchemy 2.0 models cho **18 bảng**, Alembic `0001_initial` + `0002_rls`.
+- SQLAlchemy 2.0 models cho **22 bảng**, Alembic `0001_initial` + `0002_rls`.
 - Auth: register, login, refresh (rotation + reuse detection trên `refresh_tokens`), logout, forgot/reset password, chấp nhận lời mời.
 - Tenancy: middleware `TenantContext`, dependency `require_role`, repository pattern.
 - Rate limit in-process (thay được bằng Redis sau).

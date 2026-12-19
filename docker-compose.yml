@@ -180,7 +180,31 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Diễn tập restore tự động (DEV/staging). Chỉ chạy khi bật profile `drill`:
+  #   docker compose --profile backup --profile drill up -d restore-drill
+  restore-drill:
+    build: ./backend
+    profiles: ["drill"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.restore_drill_worker"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      MIGRATION_DATABASE_URL: ""
+      RESTORE_DRILL_ENABLED: "true"
+      RESTORE_DRILL_WORK_DIR: "/app/var/restore-drills"
+    volumes:
+      - restore-drills:/app/var/restore-drills
+      - ./backups-offsite:/backup
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
   storage:
   backups:
+  restore-drills:

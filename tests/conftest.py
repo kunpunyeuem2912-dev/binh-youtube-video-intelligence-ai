@@ -60,6 +60,10 @@ os.environ["REDIS_URL"] = ""
 
 TABLES = (
     "agent_artifacts",
+    "alert_deliveries",
+    "backup_runs",
+    "ops_flags",
+    "restore_drills",
     "agent_runs",
     "analyses",
     "audit_logs",

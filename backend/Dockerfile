@@ -19,7 +19,7 @@ COPY migrations ./migrations
 COPY app ./app
 
 RUN useradd --uid 10001 --create-home appuser \
-    && mkdir -p /app/var/storage /app/var/backups \
+    && mkdir -p /app/var/storage /app/var/backups /app/var/restore-drills \
     && chown -R appuser:appuser /app
 USER appuser
 

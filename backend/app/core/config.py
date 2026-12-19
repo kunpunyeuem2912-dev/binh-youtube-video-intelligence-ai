@@ -77,6 +77,28 @@ class Settings(BaseSettings):
     BACKUP_S3_ACCESS_KEY: str = ""
     BACKUP_S3_SECRET_KEY: str = ""
     BACKUP_S3_SSE: str = "AES256"
+    BACKUP_MAX_AGE_HOURS: int = 30
+
+    # "auto" = console + mọi kênh đã cấu hình (email/webhook/slack); hoặc csv tường minh.
+    ALERT_CHANNELS: str = "auto"
+    ALERT_WEBHOOK_URL: str = ""
+    ALERT_WEBHOOK_SECRET: str = ""
+    ALERT_WEBHOOK_TIMEOUT_SECONDS: int = 10
+    SLACK_WEBHOOK_URL: str = ""
+    ALERT_COOLDOWN_MINUTES: int = 30
+
+    METRICS_ENABLED: bool = True
+    METRICS_TOKEN: str = ""
+
+    MAINTENANCE_MODE: bool = False
+    MAINTENANCE_MESSAGE: str = "Hệ thống đang bảo trì, vui lòng thử lại sau."
+    RLS_MAINTENANCE_WINDOW: str = ""
+
+    RESTORE_DRILL_ENABLED: bool = False
+    RESTORE_DRILL_INTERVAL_HOURS: int = 168
+    RESTORE_DRILL_WORK_DIR: str = "./var/restore-drills"
+    RESTORE_DRILL_KEEP_DIRS: int = 1
+    RESTORE_DRILL_ALLOW_PRODUCTION: bool = False
     MAX_UPLOAD_MB: int = 25
 
     RATE_LIMIT_PER_MINUTE: int = 120
@@ -98,6 +120,19 @@ class Settings(BaseSettings):
     FEATURE_CHANNEL_ANALYTICS: bool = True
     FEATURE_COMPETITOR_MODE: bool = True
     FEATURE_THUMBNAIL_VISION: bool = False
+
+    def alert_channels(self) -> list[str]:
+        raw = (self.ALERT_CHANNELS or "").strip().lower()
+        if raw in {"", "auto"}:
+            channels = ["console"]
+            if self.BACKUP_ALERT_EMAIL.strip():
+                channels.append("email")
+            if self.ALERT_WEBHOOK_URL.strip():
+                channels.append("webhook")
+            if self.SLACK_WEBHOOK_URL.strip():
+                channels.append("slack")
+            return channels
+        return [name.strip() for name in raw.split(",") if name.strip()]
 
     @property
     def auth_database_url(self) -> str:
@@ -216,6 +251,42 @@ class Settings(BaseSettings):
                 )
         if self.STORAGE_HEALTH_CACHE_SECONDS < 0:
             problems.append("STORAGE_HEALTH_CACHE_SECONDS không được âm")
+        explicit = (self.ALERT_CHANNELS or "").strip().lower() not in {"", "auto"}
+        channels = self.alert_channels()
+        unknown_channels = [name for name in channels if name not in {"console", "email", "webhook", "slack"}]
+        if unknown_channels:
+            problems.append(f"ALERT_CHANNELS có kênh không hỗ trợ: {unknown_channels}")
+        if explicit and "email" in channels and not self.BACKUP_ALERT_EMAIL.strip():
+            problems.append("ALERT_CHANNELS có email nhưng BACKUP_ALERT_EMAIL rỗng")
+        if explicit and "webhook" in channels and not self.ALERT_WEBHOOK_URL.strip():
+            problems.append("ALERT_CHANNELS có webhook nhưng ALERT_WEBHOOK_URL rỗng")
+        if explicit and "slack" in channels and not self.SLACK_WEBHOOK_URL.strip():
+            problems.append("ALERT_CHANNELS có slack nhưng SLACK_WEBHOOK_URL rỗng")
+        if (
+            self.is_production
+            and self.ALERT_WEBHOOK_URL.strip()
+            and not self.ALERT_WEBHOOK_URL.lower().startswith("https://")
+        ):
+            problems.append("ALERT_WEBHOOK_URL phải dùng https ở production")
+        if (
+            self.is_production
+            and self.SLACK_WEBHOOK_URL.strip()
+            and not self.SLACK_WEBHOOK_URL.lower().startswith("https://")
+        ):
+            problems.append("SLACK_WEBHOOK_URL phải dùng https ở production")
+        if self.BACKUP_MAX_AGE_HOURS < 1:
+            problems.append("BACKUP_MAX_AGE_HOURS phải >= 1")
+        if self.RESTORE_DRILL_ENABLED and self.is_production and not self.RESTORE_DRILL_ALLOW_PRODUCTION:
+            problems.append(
+                "RESTORE_DRILL_ENABLED không được bật ở production khi chưa đặt "
+                "RESTORE_DRILL_ALLOW_PRODUCTION=true"
+            )
+        if self.RESTORE_DRILL_ENABLED and not self.BACKUP_DESTINATION.strip():
+            problems.append("RESTORE_DRILL_ENABLED=true nhưng BACKUP_DESTINATION rỗng")
+        if self.RESTORE_DRILL_KEEP_DIRS < 0:
+            problems.append("RESTORE_DRILL_KEEP_DIRS không được âm")
+        if self.METRICS_TOKEN.strip() and len(self.METRICS_TOKEN) < 16:
+            problems.append("METRICS_TOKEN phải >= 16 ký tự khi đặt")
         if problems:
             raise RuntimeError("Cấu hình không hợp lệ: " + "; ".join(problems))
 

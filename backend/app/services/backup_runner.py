@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,16 @@ from typing import Any
 from sqlalchemy import text
 
 from app.core.config import Settings
-from app.db.session import ROLE_WORKER, get_engine
+from app.db.session import ROLE_WORKER, get_engine, get_session_factory
+from app.models.ops import BackupRun
+from app.services.alerting import Alert, send_alert
 from app.services.backup_destination import (
     parse_destination,
     prune_destination,
     push_backup,
     run_name,
 )
-from app.services.email import EmailSender, get_email_sender
+from app.services.email import EmailSender
 from app.services.storage import StorageError, get_storage
 from app.services.storage_backup import backup_storage, verify_backup
 
@@ -63,10 +66,19 @@ def _write_status(work_dir: Path, status: dict[str, Any]) -> None:
 
 
 async def _alert(settings: Settings, status: dict[str, Any], sender: EmailSender | None) -> None:
-    recipient = settings.BACKUP_ALERT_EMAIL.strip()
-    if not recipient:
-        logger.warning("backup.alert_skipped", extra={"reason": "BACKUP_ALERT_EMAIL rỗng"})
+    """Cảnh báo đa kênh; email chỉ dùng khi có `BACKUP_ALERT_EMAIL`."""
+    channels = settings.alert_channels()
+    if not settings.BACKUP_ALERT_EMAIL.strip():
+        # Email là kênh duy nhất tới người trực ngoài giờ; thiếu nó phải hiện trong log.
+        logger.warning(
+            "backup.alert_skipped",
+            extra={"reason": "BACKUP_ALERT_EMAIL rỗng", "channels": channels},
+        )
+        channels = [name for name in channels if name != "email"]
+    if not channels:
+        logger.warning("backup.alert_skipped", extra={"reason": "không có kênh cảnh báo nào"})
         return
+
     body = (
         "Backup object storage thất bại.\n\n"
         f"Thời điểm: {status['started_at']}\n"
@@ -77,15 +89,50 @@ async def _alert(settings: Settings, status: dict[str, Any], sender: EmailSender
         "Kiểm tra: BACKUP_DESTINATION, credential BACKUP_S3_*, dung lượng đích, rồi chạy lại "
         "`python -m app.backup_worker --once`.\n"
     )
+    alert = Alert(
+        key="backup.failed",
+        severity="critical",
+        title=f"Backup thất bại — {status['run_id']}",
+        body=body,
+        context={"run_id": status["run_id"], "destination": status["destination"]},
+    )
     try:
-        email_sender = sender or get_email_sender(settings)
-        await email_sender.send(
-            to=recipient,
-            subject=f"[BINH YOUTUBE] Backup thất bại — {status['run_id']}",
-            body=body,
-        )
+        await send_alert(alert, settings, channels=channels)
     except Exception as exc:  # noqa: BLE001 - cảnh báo lỗi không được che lỗi backup gốc
         logger.error("backup.alert_failed", extra={"error": str(exc)[:300]})
+    if sender is not None:
+        # Cho phép test/CLI bơm sender riêng (đường email cũ vẫn hoạt động).
+        try:
+            await sender.send(
+                to=settings.BACKUP_ALERT_EMAIL,
+                subject=f"[BINH YOUTUBE] Backup thất bại — {status['run_id']}",
+                body=body,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("backup.alert_failed", extra={"error": str(exc)[:300]})
+
+
+async def _record_run(status: dict[str, Any], started_at: datetime) -> None:
+    """Ghi lượt backup vào `backup_runs` để tính tuổi backup và metrics."""
+    try:
+        factory = get_session_factory(ROLE_WORKER)
+        async with factory() as session:
+            session.add(
+                BackupRun(
+                    run_id=status["run_id"],
+                    status=status["status"],
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    destination_kind=status.get("destination_kind"),
+                    object_count=status.get("object_count"),
+                    total_bytes=status.get("total_bytes"),
+                    duration_seconds=status.get("duration_seconds"),
+                    error=status.get("error"),
+                )
+            )
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001 - không để lỗi ghi metrics che kết quả backup
+        logger.error("backup.record_failed", extra={"error": str(exc)[:300]})
 
 
 async def run_backup_once(
@@ -103,11 +150,14 @@ async def run_backup_once(
         "status": "running",
     }
     work_root = Path(settings.BACKUP_WORK_DIR).expanduser().resolve()
+    started_monotonic = time.perf_counter()
 
     connection, acquired = await _try_lock()
     if not acquired:
         logger.info("backup.skipped", extra={"reason": "another run holds the lock"})
         status.update(status="skipped", reason="một lượt backup khác đang chạy")
+        status["duration_seconds"] = round(time.perf_counter() - started_monotonic, 3)
+        await _record_run(status, moment)
         return status
 
     run_dir = work_root / status["run_id"]
@@ -137,6 +187,7 @@ async def run_backup_once(
             files_pushed=pushed["files"],
             removed_runs=pruned["removed_runs"],
             kept_runs=pruned["kept_runs"],
+            duration_seconds=round(time.perf_counter() - started_monotonic, 3),
         )
         logger.info(
             "backup.ok",
@@ -153,6 +204,7 @@ async def run_backup_once(
             status="failed",
             finished_at=datetime.now(UTC).isoformat(),
             error=f"{type(exc).__name__}: {exc}"[:500],
+            duration_seconds=round(time.perf_counter() - started_monotonic, 3),
         )
         logger.error(
             "backup.failed",
@@ -170,6 +222,7 @@ async def run_backup_once(
         _write_status(work_root, status)
     except OSError as exc:
         logger.warning("backup.status_write_failed", extra={"error": str(exc)})
+    await _record_run(status, moment)
     return status
 
 

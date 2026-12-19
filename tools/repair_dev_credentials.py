@@ -57,7 +57,20 @@ def main() -> int:
     )
     sql = "\n".join(statements) + "\n"
 
-    command = ["docker", "compose", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "byvia", "-v", "ON_ERROR_STOP=1"]
+    command = [
+        "docker",
+        "compose",
+        "exec",
+        "-T",
+        "db",
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        "byvia",
+        "-v",
+        "ON_ERROR_STOP=1",
+    ]
     try:
         result = subprocess.run(command, input=sql, text=True, capture_output=True, cwd=ROOT, check=False)
     except FileNotFoundError:

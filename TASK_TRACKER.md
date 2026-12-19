@@ -533,3 +533,48 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 1. Phase 7: metrics tuổi backup, cảnh báo đa kênh, IaC bucket (versioning + lifecycle).
 2. Đưa `ops_drill.py` vào lịch chạy định kỳ trên staging.
 3. Phase 6: rà soát UI Report Center/Agent Center so với đặc tả.
+
+## 17. Vòng 8 — hardening trước Phase 7: metrics, cảnh báo, drill, bảo trì, xoay khoá (2026-12-19)
+
+### 17.1 Việc đã làm
+
+| Hạng mục | File chính |
+|---|---|
+| Metrics Prometheus (backup, drill, alert, request) | `backend/app/api/v1/routers/metrics.py`, `backend/app/services/ops_metrics.py` |
+| Cảnh báo đa kênh (console/email/webhook/Slack) + cooldown trong DB | `backend/app/services/alerting.py`, bảng `alert_deliveries` |
+| Diễn tập restore tự động | `backend/app/restore_drill_worker.py`, bảng `restore_drills` |
+| Cửa sổ bảo trì + gate 503 | `backend/app/services/maintenance.py`, middleware trong `backend/app/main.py` |
+| Ops admin API | `backend/app/api/v1/routers/ops.py` |
+| Xoay `RLS_SIGNING_KEY` hai khoá | `backend/migrations/versions/0011_rls_dual_key.py`, `tools/rls_rotate.py` |
+| Versioning + lifecycle bucket | `tools/storage_policy.py` |
+| Sửa quyền bảng vận hành | `backend/migrations/versions/0012_ops_table_ownership.py` |
+
+### 17.2 Bằng chứng thực thi (chạy thật, không mock)
+
+| Kiểm chứng | Kết quả đo được |
+|---|---|
+| `tools/ops_drill.py` toàn bộ | **20 PASS / 0 FAIL** (BK-0…5, SEC-1…6, RDY-1…4, FR-1…4) |
+| `tools/storage_policy.py apply` + `verify` trên S3Mock | 8 PASS / 0 FAIL, khôi phục phiên bản cũ theo `VersionId` |
+| `tools/rls_rotate.py plan` / `verify` / `prepare` ngoài cửa sổ | fingerprint khớp; cả 2 khoá hợp lệ; `prepare` bị từ chối và **không** đổi khoá |
+| Cổng bảo trì qua HTTP thật | bật cờ → `503 MAINTENANCE_MODE` + `Retry-After: 300`; `/health/ready` 503; `/metrics` 200; tắt → 200 |
+| `/metrics` | `byvia_backup_runs_total{status="failed"} 3`, `byvia_backup_age_seconds 520.28`, `byvia_backup_stale 0`, `byvia_restore_drill_last_objects_verified 2` |
+| Toàn bộ test suite với S3Mock thật | **400 passed, 2 skipped** (2 test cần Redis, không có trong compose local; CI có Redis) |
+| `ruff check backend tests tools` / `ruff format --check` | Sạch (133 file) |
+| `tools/check_docs_consistency.py` | 2736 kiểm tra PASS, có so catalog bảng với ORM |
+
+### 17.3 Lỗi phát hiện và đã sửa
+
+| # | Lỗi | Mức | Khắc phục |
+|---|---|---|---|
+| H-1 | Bảng vận hành của `0010` thuộc `postgres` (superuser) → test cấm `BYPASSRLS`/ownership đỏ | Cao | `0012_ops_table_ownership` + test hồi quy |
+| H-2 | Cache cờ bảo trì nằm trong `main.py` (10 giây) nên bật cờ qua API vẫn cho request đi qua | Cao | Cache trong `services/maintenance.py` + `invalidate_cache()`; test "bật cờ chặn ngay" |
+| H-3 | Header chữ ký webhook sai tên `X-BYYA-Signature-256` | Trung bình | `X-BYVIA-Signature-256` ở code, test, `.env.example`, `SECURITY_PLAN.md` |
+| H-4 | Drill FR-4 FAIL vì cooldown chặn lượt cảnh báo thứ hai (FR-3 dùng cùng key) | Trung bình | Drill đặt `ALERT_COOLDOWN_MINUTES=0`; cooldown giữ kiểm chứng riêng |
+| H-5 | `.env.example` thiếu 17 biến mới | Trung bình | Bổ sung + cập nhật bảng biến `SECURITY_PLAN.md` |
+| H-6 | Tài liệu thiếu 4 bảng vận hành và 3 endpoint | Trung bình | `DATABASE_SCHEMA.md` 22 bảng, `API_SPECIFICATION.md` 51 endpoint, thêm kiểm tra catalog ↔ ORM |
+
+### 17.4 Việc tiếp theo
+
+1. Chạy `ops_drill.py` định kỳ trên staging (chưa có lịch tự động).
+2. IaC cho bucket production thay vì chạy `tools/storage_policy.py` bằng tay.
+3. Kiểm thử tải cho `/health/ready` và `/metrics`.
