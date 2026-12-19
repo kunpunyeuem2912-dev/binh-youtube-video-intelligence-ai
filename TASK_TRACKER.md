@@ -744,3 +744,13 @@ Worktree tạm và branch `phase-7-standalone` đã được xoá; `main` và PR
 | Alertmanager | `/‑/ready` 200 (xác thực qua webhook sink trước đó) |
 | Backup/restore giám sát | verify OK, restore đủ `snapshots/` + `alertmanager/` |
 | GitHub Actions | xem §20.5 (cập nhật sau khi push) |
+
+### 20.5 Bằng chứng CI
+
+| Lần chạy | Commit | Kết quả |
+|---|---|---|
+| PR #3, lần 1 | `3768c8f` | 3/4 xanh; **Secret scan (gitleaks) đỏ**: rule `curl-auth-user` bắt ví dụ `curl -u byvia:...` trong `infra/observability/README.md` |
+| Sửa | `81eb54a` | Đổi ví dụ sang header `Authorization: Basic $TOKEN` (README §12, OPERATIONS_CHECKLIST §8.8); gitleaks quét lại lịch sử git: **no leaks found** |
+| PR #3, lần 2 | `81eb54a` | **4/4 xanh**: Docs consistency, Security (bandit + pip-audit), Backend (lint + tests), Secret scan (gitleaks) |
+
+Bài học: ví dụ tài liệu cũng bị quét secret — không viết `-u user:password` thật trong docs, dùng biến.
