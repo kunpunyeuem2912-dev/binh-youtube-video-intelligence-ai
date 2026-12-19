@@ -655,7 +655,7 @@ metric sai, kiểm tra retention, kiểm thử lại toàn bộ.
 | Dashboard Grafana | **PASS** | 28 panel nạp từ provisioning; truy vấn `byvia_db_up` qua datasource `byvia-prometheus` → `1` |
 | 15 luật cảnh báo | **PASS** | `byvia-availability` 4, `byvia-backup` 3, `byvia-restore-drill` 2, `byvia-api` 5, `byvia-alerting` 1 |
 | Kiểm thử toàn bộ | **PASS** | 424 test thu thập, 422 pass, 2 skip (cần Redis thật), exit 0 |
-| CI GitHub Actions | **PASS** | 4/4 job success (Docs, Security bandit+pip-audit, gitleaks, Backend lint+test) — run `50446760493` |
+| CI GitHub Actions | **PASS** | 4/4 job success (Docs, Security bandit+pip-audit, gitleaks, Backend lint+test) — run `50449882046` tại commit `7a932ee` |
 | Gửi email thật qua SMTP | **TODO** | Đã render + kiểm cấu hình; chưa có SMTP thật để gửi (không dùng credential giả) |
 | Multiprocess thật (nhiều worker) | **TODO** | Mới có ADR + chặn cấu hình sai; chưa refactor sang `prometheus_client` |
 | PR riêng cho Phase 7 | **PASS (chuẩn bị)** | Nhánh đủ điều kiện tạo PR vào `main` (main là tổ tiên, không xung đột); PR mở dạng **draft**, không merge |
