@@ -15,7 +15,9 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Mặc định fileConfig tắt mọi logger đã tạo trước đó: chạy migration trong cùng process
+    # (test, service migrate) sẽ làm câm toàn bộ log `app.*`.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

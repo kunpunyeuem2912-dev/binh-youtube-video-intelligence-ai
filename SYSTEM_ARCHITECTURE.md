@@ -56,6 +56,13 @@ flowchart TB
         DB[(tenants, users, analyses,<br/>agent_runs, agent_artifacts,<br/>evidence_items, reports, ...)]
     end
 
+    subgraph Ops["Vận hành (Phase 5)"]
+        ST[(Object storage<br/>local / S3 có SSE)]
+        BK[backup_worker<br/>scheduler + advisory lock]
+        OFF[(Đích ngoài: file:// / s3://<br/>manifest + SHA-256)]
+        RDY[/health/ready<br/>DB + migration + storage/]
+    end
+
     UI -->|HTTPS + JWT| MW --> R1 --> SVC
     SVC --> JOBS --> MD
     MD --> REG
@@ -66,6 +73,13 @@ flowchart TB
     A1 & A2 & A3 & A4 & A5 & A6 & A7 & A8 & A9 & A10 --> DB
     SVC --> DB
     MD --> DB
+    SVC --> ST
+    JOBS --> ST
+    BK -->|đọc| ST
+    BK -->|đẩy bản có manifest| OFF
+    BK -->|log + cảnh báo SMTP| RDY
+    RDY -->|probe| ST
+    RDY --> DB
 ```
 
 ## 3. Thành phần và trách nhiệm
@@ -83,6 +97,8 @@ flowchart TB
 | `tests/` | Unit + integration + isolation test đa tenant + contract test agent | pytest, httpx AsyncClient, testcontainers (tuỳ chọn) | 1+ |
 | `tools/` | Script kiểm tra nhất quán tài liệu, seed dữ liệu mock | Python stdlib | 0+ |
 | `docs/` | ADR, runbook, hướng dẫn triển khai | Markdown | 1+ |
+| `backend/app/backup_worker.py` | Scheduler backup ra đích ngoài (`file://`/`s3://`), advisory lock chống chạy chồng, retention, cảnh báo email khi lỗi | Python asyncio, boto3, smtplib | 5 |
+| `backend/app/services/storage.py` | Trừu tượng object storage (local/S3, SSE, ranh giới tenant), probe sức khoẻ có cache cho readiness | boto3 | 5 |
 
 Quy ước: **không** có logic nghiệp vụ trong router; router chỉ validate → gọi service. **Không** agent nào gọi thẳng HTTP ra ngoài; agent dùng `integrations/` và `ai_gateway/`.
 
@@ -277,7 +293,7 @@ sequenceDiagram
 | GPU | Không cần | Không dùng model local nặng; FFmpeg chạy CPU |
 | FFmpeg | Miễn phí, CPU | Giới hạn `VIDEO_ENGINE_MAX_SECONDS`, xử lý trong worker |
 | Hosting | Docker Compose local = 0đ. Free tier PaaS có RAM 512MB–1GB, DB free thường ngủ | Kiến trúc 1 service API + 1 worker + 1 Postgres; không phụ thuộc dịch vụ trả phí |
-| Storage | Local disk cho Phase 1–2 | Interface `StorageBackend` để đổi sang S3-compatible sau |
+| Storage | Local disk cho dev; S3-compatible (AWS S3/R2/MinIO) cho production | Interface `StorageBackend` (local + S3 thật, có `list` cho backup); object luôn dưới `tenants/<tenant_id>/`; SSE mặc định `AES256`; backup/restore kiểm SHA-256 (`tools/backup_storage.py`, `tools/restore_storage.py`) |
 
 Chi tiết chi phí tiềm ẩn: xem `README.md` mục "Giới hạn và chi phí".
 
@@ -301,3 +317,14 @@ Chi tiết chi phí tiềm ẩn: xem `README.md` mục "Giới hạn và chi ph�
 - Không ước lượng doanh thu đối thủ thành con số cụ thể (chỉ có thể nêu khoảng nếu có nguồn công khai, gắn `estimated` + confidence thấp).
 - Không đưa API key vào frontend, không commit secret.
 - Không dùng dịch vụ trả phí mặc định; mọi tích hợp trả phí phải là tuỳ chọn do người vận hành bật.
+
+## 16. Vận hành: readiness, xoay khoá và diễn tập
+
+- **Readiness 3 tầng** (`SYS-02`): DB (`SELECT 1` + migration head) và storage thật. Mọi lỗi trả `503`
+  kèm `database_detail`/`storage_detail`; không bao giờ trả `500` cho tình huống hạ tầng, vì
+  orchestrator/load balancer chỉ hiểu `503` là "tạm thời ngừng đẩy traffic".
+- **Khoá mã hoá token OAuth**: `oauth_keyring()` đọc `OAUTH_TOKEN_ENC_KEYS` (JSON `id→base64`).
+  Mã hoá bằng khoá `OAUTH_TOKEN_ENC_KEY_ID`; giải mã theo `oauth_connections.token_key_id` nên xoay
+  khoá không làm mất token đã lưu. Xoá khoá còn tham chiếu → lỗi rõ ràng, không trả dữ liệu rác.
+- **Diễn tập vận hành**: `tools/ops_drill.py` chạy 20 hạng mục trên stack thật (backup/restore,
+  xoay khoá, readiness, phục hồi sự cố). Biên bản và runbook: `OPERATIONS_CHECKLIST.md`.

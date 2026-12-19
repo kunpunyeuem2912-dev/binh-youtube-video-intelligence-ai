@@ -11,6 +11,7 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+node_modules/
 downloads/
 eggs/
 .eggs/
@@ -221,3 +222,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Đích backup ngoài khi chạy compose profile `backup` (không commit dữ liệu)
+backups-offsite/
+
+# Báo cáo diễn tập vận hành (sinh tự động, không commit)
+ops-drill-report.json

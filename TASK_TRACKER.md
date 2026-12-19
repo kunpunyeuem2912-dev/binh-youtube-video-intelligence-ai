@@ -275,3 +275,306 @@ Yêu cầu: xử lý toàn bộ rủi ro còn lại trước khi merge. Chi ti�
 | 7 | Migration trống + nâng cấp + downgrade | ✅ xong | `0001→0007`; `0006→0007→0006→0007` giữ dữ liệu |
 | 8 | Stack thật + live verify | ✅ xong | `/health/ready` → `migrations: 0007`; live 12/12 PASS |
 | 9 | CI trên commit vòng 3 | ✅ xong | run [50277127300](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50277127300) `2df7df4`: 4/4 job xanh, `238 passed` |
+
+## 11. Sau merge PR #1 — 5 rủi ro cần theo dõi
+
+PR #1 đã merge vào `main` bằng merge commit `374ffea` (giữ nguyên 4 commit đã review). CI trên `main`: run
+[50297816924](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50297816924) — 4/4 xanh.
+Staging (stack Docker) đã chạy `alembic upgrade head` qua service `migrate`: `0006 → 0007` OK, schema 20 bảng / 19 FORCE RLS / 25 policy.
+
+Năm rủi ro dưới đây **không chặn merge** nhưng phải xử lý trước khi lên production:
+
+| # | Rủi ro | Mức | Việc cần làm | Khi nào | Trạng thái |
+|---|---|---|---|---|---|
+| T2-R1 | Lộ `RLS_SIGNING_KEY` → ký được mọi danh tính | Trung bình | Dùng secret manager (không `.env`), xoay khoá bằng `tools/rotate_rls_key.py`, giới hạn quyền đọc secret cho service `migrate` | Trước production | ⬜ theo dõi |
+| T2-R2 | `app_migrator` sở hữu 19 bảng nên có thể `NO FORCE RLS` | Trung bình | Guard khởi động đã fail-closed; production cấp credential migrate theo từng lần deploy, không lưu lâu dài | Trước production | ⬜ theo dõi |
+| T2-R3 | `requirements.txt` dùng range, chưa có lock file → build không tái lập | Thấp | Thêm `uv.lock`/`pip-compile`, CI cài từ lock | Phase 2 | ⬜ theo dõi |
+| T2-R4 | `docker-compose.yml` có mật khẩu dev mặc định (`${APP_DB_PASSWORD:-app_rw_dev_password}`) | Thấp | Production phải override toàn bộ biến, thêm kiểm tra fail-fast khi `APP_ENV=production` | Trước production | ⬜ theo dõi |
+| T2-R5 | `alembic downgrade base` xoá bảng (bản chất migration tạo schema) | Thấp | Production chỉ rollback từng revision, có backup + diễn tập | Trước production | ⬜ theo dõi |
+
+## 12. Vòng 4 — Frontend SPA + hardening runtime (2026-12-18)
+
+### 12.1 Frontend (Phase 4) — đã dựng và kiểm chứng trên trình duyệt
+
+React 18 + TypeScript + Vite 5 + Tailwind, giao diện tiếng Việt, dưới `frontend/`:
+
+| Trang | Đường dẫn | Trạng thái |
+|---|---|---|
+| Đăng ký / Đăng nhập | `/register`, `/login` | ✅ chạy thật với API |
+| Tổng quan (dashboard) | `/` | ✅ thống kê + cảnh báo mock |
+| Video Analysis Studio | `/studio` | ✅ tạo phân tích, chế độ/dữ liệu, chọn agent |
+| Chi tiết phân tích | `/analyses/:id` | ✅ tự cập nhật tiến trình, 10/10 agent, bằng chứng |
+| Report Center + báo cáo | `/reports`, `/reports/:id` | ✅ render markdown, watermark MOCK, tải file |
+| Lịch sử phân tích | `/history` | ✅ lọc theo trạng thái |
+| Agent Center | `/agents` | ✅ danh mục 10 agent |
+
+Kiểm chứng bằng trình duyệt thật (host `work-1-…all-hands.dev`): đăng ký → dashboard → tạo phân tích → chi tiết 10/10 agent → báo cáo 6.474 ký tự có watermark mock.
+Lệnh dev: `VITE_ALLOWED_HOSTS=<host> npm run dev -- --host 0.0.0.0 --port 12000` (Vite 5.4 chặn host lạ; biến này thêm host được phép, mặc định chỉ localhost).
+
+### 12.2 Lỗi runtime phát hiện khi chạy bằng Docker (không lộ ra trong test)
+
+| # | Lỗi | Nguyên nhân | Cách sửa |
+|---|---|---|---|
+| B1 | Báo cáo trả `markdown` rỗng dù `status=ready` | `worker` ghi file vào `/app/var/storage` của container worker, `api` đọc filesystem của chính nó | Thêm volume `storage` dùng chung cho `api` + `worker`; `Dockerfile` tạo `/app/var/storage` thuộc `appuser` để volume mới có đúng quyền |
+| B2 | Lỗi storage bị nuốt im lặng | `except StorageError: markdown = ""` | Trả `503 STORAGE_UNAVAILABLE` (mã lỗi mới, ghi ở `API_SPECIFICATION.md` §1.3 + §3.8b) |
+| B3 | Job thử lại đâm `uq_agent_runs_analysis_step_attempt` | `_start_run` luôn đánh `attempt` từ 1 sau khi job lỗi | `attempt = max(attempt, max(attempt đã có) + 1)` → chạy lại nối tiếp, không trùng |
+| B4 | Worker crash-loop, job kẹt `queued` | `mark_failed` chạy trên session đã hỏng (`PendingRollbackError`), claim bị rollback nên `attempts` không tăng | `process_tenant` tách 3 transaction (claim / xử lý / ghi lỗi), `mark_failed(db, job_id, …)` đọc lại job theo id; handler ghi `analysis.status=failed` và commit trước khi raise |
+
+Bằng chứng: `/health` → `migrations: 0007`; phân tích mock qua API container: `10/10 agent`, `confidence 0.477`, báo cáo 6.474 ký tự, watermark `mock`; test mới `test_missing_report_file_returns_503_not_empty_markdown`, `test_rerun_after_failure_continues_attempt_numbering`, `test_handler_exception_keeps_worker_alive_and_job_retryable`.
+
+### 12.3 Kiểm thử
+
+- `pytest`: **285 test — 283 pass, 2 skip, 0 fail, 0 error**
+- `mypy`: Success, 58 file nguồn
+- `ruff`: sạch (`app` + `tests`)
+- `tools/check_docs_consistency.py`: **2.125 kiểm tra, tất cả nhất quán**
+- `tsc --noEmit` + `npm run build`: OK
+
+### 12.4 Rủi ro mới cần theo dõi (bổ sung cho §11)
+
+| # | Rủi ro | Mức | Việc cần làm | Khi nào | Trạng thái |
+|---|---|---|---|---|---|
+| T4-R1 | Storage local dùng volume chung: chạy nhiều bản API/worker trên nhiều máy sẽ không thấy file của nhau | Trung bình | Chuyển `STORAGE_BACKEND=s3` (MinIO/Backblaze free tier) trước khi scale ngang | Phase 5 | ⬜ theo dõi |
+| T4-R2 | Báo cáo nằm ngoài DB nên backup DB không đủ để khôi phục | Trung bình | Backup volume storage cùng lịch DB, hoặc dùng S3 có versioning | Trước production | ⬜ theo dõi |
+| T4-R3 | Job thử lại chạy lại toàn bộ pipeline, tốn token/quota nếu agent đã xong trước đó | Trung bình | Ghi checkpoint theo step và bỏ qua step đã `succeeded` khi resume | Phase 5 | ✅ xử lý ở §13.1 |
+| T4-R4 | `analysis` chỉ chuyển `failed` khi handler bắt được exception; lỗi ở tầng process (OOM/kill) vẫn để trạng thái `running` | Thấp | Thêm sweeper dọn analysis `running` quá `ANALYSIS_STALE_MINUTES` | Phase 5 | ✅ xử lý ở §13.2 |
+| T4-R5 | Dev server Vite phải khai báo `VITE_ALLOWED_HOSTS` mới truy cập được qua proxy; quên biến sẽ thấy trang "Blocked request" | Thấp | Ghi vào README frontend + script `npm run dev:host` | Ngay | ⬜ theo dõi |
+
+## 13. Vòng 5 — T4-R3 checkpoint resume + T4-R4 sweeper (2026-12-18)
+
+### 13.1 T4-R3 — dùng lại checkpoint khi job thử lại
+
+Vấn đề: job `analysis.run` lỗi giữa đường thì lần thử lại chạy lại **toàn bộ** pipeline, gọi lại LLM cho
+những agent đã xong (tốn token/quota, artifact có nguy cơ trùng).
+
+Cách xử lý:
+
+| Thành phần | Thay đổi |
+|---|---|
+| `agent_runs.resumed` (migration `0008`) | Cột `boolean NOT NULL DEFAULT false`; index `idx_agent_runs_step_status (analysis_id, step_no, status)` |
+| `MasterDirector._reuse_completed_step` | Trước khi chạy một bước: tìm `agent_runs` của chính analysis đó đã `succeeded` + có `agent_artifacts`; nếu có thì tạo `agent_runs` mới với `resumed=true`, `tokens=0`, `duration_ms=0` và trả `StepResult` từ payload artifact — **không gọi gateway** |
+| `MasterDirector._next_attempt` | Tách riêng để cả đường chạy mới và đường resume đều đánh số attempt nối tiếp (không vi phạm `uq_agent_runs_analysis_step_attempt`) |
+| API `AgentRunOut` | Thêm `resumed`; UI hiển thị nhãn "Dùng lại checkpoint" |
+
+Bằng chứng (test thật, DB thật, không mock kết quả): `tests/integration/test_director_resilience.py::test_rerun_resumes_succeeded_steps_without_calling_llm`
+— lần chạy 1 lỗi ở `retention_analyst`; lần chạy 2: các agent đã thành công **không được tạo gateway**
+(`key not in second_gateways`), `retention_analyst` gọi đúng 1 lần, `resumed` đúng bằng tập `agents_succeeded`
+của lần 1, artifact vẫn đúng 10 và không trùng, trạng thái cuối `completed`, `partial=false`.
+
+### 13.2 T4-R4 — sweeper dọn analysis/job kẹt
+
+Vấn đề: worker chỉ biết tenant có job đến hạn (`worker_tenant_ids_with_jobs()`). Nếu process bị OOM/kill,
+job ở `running` và analysis ở `running` → không còn job `queued` → **không bao giờ** được dọn, UI treo mãi.
+
+Cách xử lý:
+
+| Thành phần | Thay đổi |
+|---|---|
+| Migration `0008` | Hàm `worker_tenant_ids_with_stale_work(cutoff)` (`SECURITY DEFINER`, chủ `app_definer`, `EXECUTE` cho `app_worker`) trả tenant có analysis `planning/running/synthesizing` với `updated_at < cutoff` hoặc job `running` với `locked_at < cutoff` |
+| Migration `0009` | `GRANT SELECT ON analyses TO app_definer` — phát hiện khi chạy thật: hàm lỗi `permission denied for table analyses` vì `app_definer` chưa có quyền bảng này. Hàm chỉ trả `tenant_id` |
+| `services/analyses.sweep_stale_analyses` | Trong tenant context: analysis quá hạn → `failed` + `error_code=ANALYSIS_STALE` + `finished_at`; job `running` quá hạn → `failed` + `last_error` + nhả `locked_at` |
+| `worker.run_once` | Hợp tenant có job đến hạn và tenant có việc kẹt; dọn trước rồi mới nhận job |
+| `ANALYSIS_STALE_MINUTES` (mặc định 30, `0` = tắt) | Ngưỡng cấu hình, ghi ở `.env.example` + `SECURITY_PLAN.md` |
+
+Bằng chứng (`tests/integration/test_stale_sweeper.py`, DB thật):
+- `test_sweeper_fails_stale_analysis_and_orphan_job`: analysis + job bị đẩy về 3 giờ trước → `run_once()` dọn cả hai; API trả `status=failed`, `error_code=ANALYSIS_STALE`.
+- `test_sweeper_leaves_fresh_running_analysis_alone`: việc đang chạy thật **không** bị đánh hỏng.
+- `test_worker_sees_only_tenant_ids_from_definer_function`: worker đọc trực tiếp `analyses` được **0 hàng** (RLS), nhưng hàm definer vẫn trả `tenant_id`.
+
+### 13.3 Kiểm thử và chất lượng (vòng 5)
+
+- `pytest`: **289 test — 287 pass, 2 skip, 0 fail** (thêm 4 test: 1 resume + 3 sweeper)
+- `mypy`: sạch · `ruff check` + `ruff format --check`: sạch · `bandit -ll`: 0 issue
+- `tools/check_docs_consistency.py`: **2.156 kiểm tra, tất cả nhất quán**
+- `tsc --noEmit` + `npm run build`: OK
+- Staging: `/health/ready` → `migrations: 0008` trước `0009`; sau `0009` worker chạy bình thường
+
+## 14. Vòng 6 — Phase 5: kho S3 thật, khoá phụ thuộc, phục hồi sau sự cố (2026-12-18)
+
+### 14.1 Việc đã làm
+
+| Hạng mục | Thay đổi | File |
+|---|---|---|
+| S3 backend thật | `boto3` client có credential riêng, retry 3, timeout cấu hình, `signature_version=s3v4` | `backend/app/services/storage.py` |
+| Ranh giới tenant | `_check_key` từ chối key ngoài `tenants/` (kể cả `../`) | `backend/app/services/storage.py` |
+| Mã hoá khi lưu | `STORAGE_S3_SSE` (mặc định `AES256`) gửi `ServerSideEncryption` mỗi lần `put_object` | `backend/app/services/storage.py` |
+| Lỗi hạ tầng không giả làm "mất báo cáo" | `exists()` chỉ `False` khi 404; lỗi khác → `StorageError` → API `503 STORAGE_UNAVAILABLE` | `backend/app/services/storage.py`, router `GET /analyses/{id}/report` |
+| `list()` cho backup | Thêm vào Protocol + local + S3 (paginator) | `backend/app/services/storage.py` |
+| Backup/restore có kiểm toàn vẹn | `manifest.json` + SHA-256, restore từ chối backup thiếu/hỏng | `backend/app/services/storage_backup.py` |
+| CLI vận hành | `tools/backup_storage.py`, `tools/restore_storage.py` | `tools/` |
+| Khoá phụ thuộc | `requirements.lock`, `requirements-dev.lock` (uv, Python 3.12); Dockerfile + CI cài từ lock | `backend/*.lock`, `backend/Dockerfile`, `.github/workflows/ci.yml` |
+| CI kiểm lock | Bước `Verify lock files are in sync` (compile lại + diff) | `.github/workflows/ci.yml` |
+| S3 thật trong CI | Service `s3mock` + `TEST_S3_*` → 3 test S3 chạy thật, không skip | `.github/workflows/ci.yml` |
+| Dev S3 | Service `s3mock` trong profile `s3` | `docker-compose.yml` |
+
+### 14.2 Bằng chứng thực thi (chạy thật)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `pytest` (PostgreSQL 16 + S3 thật) | **297 test: 295 passed, 2 skipped** (2 test Redis cần Redis) |
+| Phục hồi sau mất sạch storage | worker thật sinh báo cáo → backup → xoá file → API `503 STORAGE_UNAVAILABLE` → restore → API trả lại **đúng** Markdown gốc |
+| S3 roundtrip + SSE | 3 test pass với S3 thật: save/read/list/delete, `head_object` trả `ServerSideEncryption=AES256` |
+| Backup/restore qua S3 | 3 object → backup → xoá hết → `restored: 3, ok: true`, nội dung đọc lại đúng |
+| Stack Docker + S3 | Đổi `STORAGE_BACKEND=s3` (endpoint `s3mock:9090`) → analysis `completed`, báo cáo đọc từ bucket: `tenants/<tenant>/reports/<analysis>.md`, `sse=AES256`; API **không** trả `storage_path` ra ngoài |
+| Lỗi cấu hình được báo thật | Khi image cũ chưa có boto3: job `failed` với `StorageError: Cần cài boto3...`, retry 2 lần và **resume** các bước đã xong (`director.step_resumed`) — không âm thầm bỏ qua |
+| Quay lại local backend | `STORAGE_BACKEND=local` → báo cáo 6.466 ký tự, file nằm ở `var/storage/tenants/...` |
+| CLI trên volume Docker | `tools/backup_storage.py` đọc volume `byvia_storage` → 2 object `ok: true`; `tools/restore_storage.py` → `restored: 2` |
+| Chặn "backup rỗng" | Trỏ sai `STORAGE_LOCAL_DIR` → CLI exit 2 + thông điệp chỉ biến cần kiểm tra (test `test_backup_refuses_empty_storage`) |
+| CI | run [50354798827](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50354798827): **297 passed, 0 skipped** (S3 test chạy thật với service `s3mock`, Redis test chạy thật) — 4/4 job xanh |
+
+### 14.3 Rủi ro còn lại
+
+| ID | Rủi ro | Mức | Hành động |
+|---|---|---|---|
+| P5-R1 | ~~Backup kéo về đĩa local, chưa đẩy sang nơi khác~~ → **đã đóng ở vòng 7** (§15) | — | — |
+| P5-R2 | Bucket chưa bật versioning/lifecycle | Trung bình | Bật khi tạo bucket thật (IaC) |
+| P5-R3 | SSE-S3 (khoá do backend quản lý), chưa SSE-KMS/CMK | Thấp | Cân nhắc khi khách yêu cầu |
+| P5-R4 | Backup chưa diễn tập định kỳ | Thấp | Đưa vào checklist vận hành tháng |
+| P5-R5 | ~~`/health/ready` chưa kiểm tra bucket tồn tại~~ → **đã đóng ở vòng 7** (§15) | — | — |
+
+## 15. Vòng 7 — Backup tự động ra đích ngoài + readiness kiểm storage (2026-12-18)
+
+Đóng hai rủi ro P5-R1 và P5-R5 của vòng 6. Nguyên tắc giữ nguyên: **không mock** — mọi kiểm
+chứng dùng PostgreSQL thật, S3 thật (S3Mock), socket SMTP thật, container thật.
+
+### 15.1 Việc đã làm
+
+| Hạng mục | Thay đổi | File |
+|---|---|---|
+| Đích ngoài máy chính | `file:///path` (ổ gắn ngoài, NFS) hoặc `s3://bucket/prefix` (tài khoản/bucket khác), có credential riêng + SSE | `backend/app/services/backup_destination.py` |
+| Scheduler backup | Advisory lock Postgres (một lượt chạy tại một thời điểm), log `backup.ok`/`backup.failed`, ghi `last_status.json`, retention theo ngày, cảnh báo khi lỗi | `backend/app/services/backup_runner.py` |
+| Entrypoint service | `python -m app.backup_worker` (chạy thường trực) hoặc `--once` (cron ngoài); `BACKUP_ENABLED=false` thì container ngồi im, không restart loop | `backend/app/backup_worker.py` |
+| Service compose | `docker compose --profile backup up -d backup` — đọc chung volume `storage`, ghi volume `backups`, mount `./backups-offsite` vào `/backup` | `docker-compose.yml` |
+| Quyền ghi thư mục backup | Image tạo `/app/var/backups` thuộc `appuser` để volume mới không bị root sở hữu | `backend/Dockerfile` |
+| Cảnh báo thất bại | `SMTPSender` thật (starttls/ssl/none, timeout, `EmailMessage` UTF-8); `EMAIL_BACKEND=console` chỉ để dev; production **từ chối** `SMTP_SECURITY=none` | `backend/app/services/email.py`, `backend/app/core/config.py` |
+| Readiness kiểm storage | `GET /health/ready` trả `storage` + `storage_detail`; probe `head_bucket` (S3) hoặc tạo/ghi thử thư mục (local), cache TTL `STORAGE_HEALTH_CACHE_SECONDS` | `backend/app/services/storage.py`, `backend/app/api/v1/health.py`, `backend/app/schemas/common.py` |
+| Lỗi bucket rõ nghĩa | `NoSuchBucket` → "bucket … chưa tồn tại"; AccessDenied/403 → "không có quyền", không gộp thành "mất báo cáo" | `backend/app/services/storage.py`, `backend/app/services/backup_destination.py` |
+| Sửa lỗi log bị câm | `fileConfig` của Alembic mặc định tắt mọi logger đã tạo trước đó (test/service migrate làm câm `app.*`) → `disable_existing_loggers=False` | `backend/migrations/env.py` |
+| Cấu hình | `BACKUP_*`, `SMTP_*`, `STORAGE_HEALTH_CACHE_SECONDS` khai báo đầy đủ trong `.env.example` + bảng biến môi trường | `.env.example`, `SECURITY_PLAN.md` |
+
+### 15.2 Bằng chứng thực thi (chạy thật)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `pytest` đầy đủ (PostgreSQL 16 + S3Mock) | **313 passed, 2 skipped** (2 test Redis cần Redis) — tăng 16 test so với vòng 6 |
+| Readiness khi storage hỏng | Local dir bị chặn → `503` với `storage: error` + `storage_detail`; sửa xong → `200` |
+| Readiness với bucket thiếu (S3 thật) | `storage_health` trả `False` + tên bucket + "chưa tồn tại"; tạo bucket → `True`; trong TTL vẫn dùng cache, `use_cache=False` thấy ngay |
+| Backup ra thư mục ngoài (container thật) | `--once` với `BACKUP_DESTINATION=file:///backup` → `ok`, `manifest.json` + 2 object, 15.557 byte trên host |
+| Restore từ bản ngoài | `tools/restore_storage.py --verify-only` → `ok: true`; restore vào thư mục mới → `restored: 2`, **SHA-256 khớp manifest** |
+| Backup lên S3 thật | `s3://byvia-test/byvia-backups` → `ok`, object có `ServerSideEncryption=AES256` |
+| Bucket backup không tồn tại | `failed` + `bucket backup 'byvia-missing-bucket' chưa tồn tại — tạo bucket hoặc kiểm tra BACKUP_DESTINATION` + email cảnh báo |
+| Cảnh báo thất bại | Handler log `app.email` nhận `email.console`; test SMTP thật nhận đúng `From`/`To`/`Subject` (MIME decode) và nội dung UTF-8 |
+| Retention | Tạo run 2025-01-01 trong đích → lượt backup kế tiếp **xoá** (`PRUNED`), giữ run trong hạn |
+| Chống chạy chồng | Giữ advisory lock ở connection khác → lượt backup trả `skipped`, không tạo thư mục run |
+| Scheduler thường trực | Container `backup` log `backup.scheduler_started` → chạy ngay lượt đầu → `backup.ok` |
+| Disabled | `BACKUP_ENABLED=false` → log `backup.disabled`, container **không** thoát (tránh restart loop) |
+| `bandit` (backend/app) + `pip-audit` | 0 issue; 0 lỗ hổng đã biết |
+| `ruff`, `ruff format --check`, `mypy` | Sạch (62 file) |
+| Tài liệu | `tools/check_docs_consistency.py`: **2.356 kiểm tra, 0 lỗi** |
+| CI | run [50360422654](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50360422654) trên commit `0709aed`: **315 passed, 0 skipped** (S3 + Redis chạy thật) — 4/4 job xanh |
+
+### 15.3 Rủi ro còn lại
+
+| ID | Rủi ro | Mức | Hành động |
+|---|---|---|---|
+| P5-R2 | Bucket chưa bật versioning/lifecycle | Trung bình | Bật khi tạo bucket thật (IaC) |
+| P5-R3 | SSE-S3 (khoá backend quản lý), chưa SSE-KMS/CMK | Thấp | Cân nhắc khi khách yêu cầu |
+| P5-R4 | Chưa có lịch diễn tập restore định kỳ tự động | Thấp | Đưa `tools/restore_storage.py --verify-only` vào cron tháng |
+| P5-R6 | Scheduler chạy trong process riêng, chưa có metric Prometheus cho tuổi bản backup | Thấp | Thêm metric + alert "backup cuối > 2×interval" khi có Prometheus |
+| P5-R7 | Email cảnh báo phụ thuộc SMTP của khách; chưa có kênh thứ hai (webhook) | Thấp | Thêm webhook khi khách có Slack/Telegram |
+| P5-R8 | Thư mục `./backups-offsite` phải do quản trị viên tạo và `chown 10001:10001` | Thấp | Ghi trong README + kiểm tra khi triển khai |
+| R-8 | Chạy `pytest` đặt lại mật khẩu role DB dev | Thấp | `sudo python3 tools/repair_dev_credentials.py` sau khi chạy test (đã ghi trong README/AGENTS) |
+
+### 15.4 Việc tiếp theo (chờ xác nhận)
+
+1. Phase 7: quan sát (metrics, alert tuổi backup), IaC cho bucket (versioning + lifecycle).
+2. Phase 6: hoàn thiện UI Report Center/Agent Center nếu còn thiếu so với đặc tả.
+3. Mở bán: checklist vận hành gồm diễn tập restore, xoay khoá, kiểm tra readiness 3 tầng.
+
+## 16. Kiểm thử vận hành (checklist trước Phase 7) — 2026-12-18
+
+### 16.1 Phạm vi
+
+| Nhóm | Hạng mục | Công cụ |
+|---|---|---|
+| Backup & Restore | BK-0…BK-5: seed dữ liệu, backup ra đích ngoài, SHA-256, restore DEV, retention, S3 + SSE | `tools/ops_drill.py` |
+| Security | SEC-1…SEC-6: quyền `.env`, quét secret trong log, xoay `SECRET_KEY`, mật khẩu DB, `RLS_SIGNING_KEY`, khoá OAuth | `tools/ops_drill.py` + `tests/integration/test_key_rotation.py` |
+| Readiness | RDY-1…RDY-4: 3 tầng khoẻ, DB dừng, bucket thiếu, storage không truy cập được | `tools/ops_drill.py` + `tests/integration/test_health.py` |
+| Failure recovery | FR-1…FR-4: worker dừng/khởi động lại, storage lỗi khi đọc báo cáo, log + email cảnh báo (SMTP thật) | `tools/ops_drill.py` |
+
+### 16.2 Kết quả
+
+| Hạng mục | Trạng thái |
+|---|---|
+| 20/20 hạng mục của `ops_drill` | **PASS** |
+| `tests/integration/test_key_rotation.py` (7 test) | PASS |
+| `tests/integration/test_health.py` (6 test, có 2 test mới cho DB down) | PASS |
+| Toàn bộ test suite (local, không có S3/Redis) | 314 passed, 10 skipped |
+| Toàn bộ test suite trên CI (Postgres + Redis + S3Mock) | **326 passed**, 4/4 job xanh (run `50410554952`) |
+| `ruff check backend tests` / `ruff format --check backend tests` / `mypy` | Sạch (62 file) |
+
+Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPERATIONS_CHECKLIST.md`.
+
+### 16.3 Lỗi phát hiện và đã sửa
+
+| # | Lỗi | Mức | Khắc phục |
+|---|---|---|---|
+| OPS-1 | `/health/ready` trả `500` khi DB dừng (phải `503`) | Cao | `health.py` bọc kiểm tra DB, trả `503 database=error` + `database_detail`; thêm test hồi quy |
+| OPS-2 | Xoay `OAUTH_TOKEN_ENC_KEY` làm mất token đã lưu (chỉ 1 khoá) | Cao | Keyring `OAUTH_TOKEN_ENC_KEYS` + giải mã theo `oauth_connections.token_key_id`; 7 test với DB thật |
+| OPS-3 | `ops_drill` treo khi `docker compose run` trong script | Trung bình | Thêm `-T --no-deps`, `stdin=DEVNULL` |
+| OPS-4 | Container API phụ không lên với `docker run` trần | Trung bình | Dùng `docker compose run -d --no-deps` để kế thừa env |
+| OPS-5 | Email cảnh báo không tới SMTP trên host | Trung bình | Dùng gateway của docker network thay `--add-host` |
+| OPS-6 | Xoay khoá RLS chưa đồng bộ DB → API im lặng trả rỗng | Trung bình | Runbook §2.3 + test fail-closed; đề xuất cảnh báo bất thường ở Phase 7 |
+| OPS-7 | Bước `Verify lock files are in sync` đỏ dù không sửa gì (PyPI ra boto3/starlette mới) | Cao | Thêm `LOCK_CUTOFF` + `--exclude-newer` + `--upgrade`, pin `uv==0.14.0`; regenerate lock |
+| OPS-8 | Commit làm hỏng indent YAML → GitHub tạo run không có job nào | Cao | Sửa YAML + `tests/unit/test_ci_workflow.py` parse mọi workflow và kiểm tra bước verify lock |
+
+### 16.4 Việc tiếp theo
+
+1. Phase 7: metrics tuổi backup, cảnh báo đa kênh, IaC bucket (versioning + lifecycle).
+2. Đưa `ops_drill.py` vào lịch chạy định kỳ trên staging.
+3. Phase 6: rà soát UI Report Center/Agent Center so với đặc tả.
+
+## 17. Vòng 8 — hardening trước Phase 7: metrics, cảnh báo, drill, bảo trì, xoay khoá (2026-12-19)
+
+### 17.1 Việc đã làm
+
+| Hạng mục | File chính |
+|---|---|
+| Metrics Prometheus (backup, drill, alert, request) | `backend/app/api/v1/routers/metrics.py`, `backend/app/services/ops_metrics.py` |
+| Cảnh báo đa kênh (console/email/webhook/Slack) + cooldown trong DB | `backend/app/services/alerting.py`, bảng `alert_deliveries` |
+| Diễn tập restore tự động | `backend/app/restore_drill_worker.py`, bảng `restore_drills` |
+| Cửa sổ bảo trì + gate 503 | `backend/app/services/maintenance.py`, middleware trong `backend/app/main.py` |
+| Ops admin API | `backend/app/api/v1/routers/ops.py` |
+| Xoay `RLS_SIGNING_KEY` hai khoá | `backend/migrations/versions/0011_rls_dual_key.py`, `tools/rls_rotate.py` |
+| Versioning + lifecycle bucket | `tools/storage_policy.py` |
+| Sửa quyền bảng vận hành | `backend/migrations/versions/0012_ops_table_ownership.py` |
+
+### 17.2 Bằng chứng thực thi (chạy thật, không mock)
+
+| Kiểm chứng | Kết quả đo được |
+|---|---|
+| `tools/ops_drill.py` toàn bộ | **20 PASS / 0 FAIL** (BK-0…5, SEC-1…6, RDY-1…4, FR-1…4) |
+| `tools/storage_policy.py apply` + `verify` trên S3Mock | 8 PASS / 0 FAIL, khôi phục phiên bản cũ theo `VersionId` |
+| `tools/rls_rotate.py plan` / `verify` / `prepare` ngoài cửa sổ | fingerprint khớp; cả 2 khoá hợp lệ; `prepare` bị từ chối và **không** đổi khoá |
+| Cổng bảo trì qua HTTP thật | bật cờ → `503 MAINTENANCE_MODE` + `Retry-After: 300`; `/health/ready` 503; `/metrics` 200; tắt → 200 |
+| `/metrics` | `byvia_backup_runs_total{status="failed"} 3`, `byvia_backup_age_seconds 520.28`, `byvia_backup_stale 0`, `byvia_restore_drill_last_objects_verified 2` |
+| Toàn bộ test suite với S3Mock thật | **400 passed, 2 skipped** (2 test cần Redis, không có trong compose local; CI có Redis) |
+| `ruff check backend tests tools` / `ruff format --check` | Sạch (133 file) |
+| `tools/check_docs_consistency.py` | 2736 kiểm tra PASS, có so catalog bảng với ORM |
+
+### 17.3 Lỗi phát hiện và đã sửa
+
+| # | Lỗi | Mức | Khắc phục |
+|---|---|---|---|
+| H-1 | Bảng vận hành của `0010` thuộc `postgres` (superuser) → test cấm `BYPASSRLS`/ownership đỏ | Cao | `0012_ops_table_ownership` + test hồi quy |
+| H-2 | Cache cờ bảo trì nằm trong `main.py` (10 giây) nên bật cờ qua API vẫn cho request đi qua | Cao | Cache trong `services/maintenance.py` + `invalidate_cache()`; test "bật cờ chặn ngay" |
+| H-3 | Header chữ ký webhook sai tên `X-BYYA-Signature-256` | Trung bình | `X-BYVIA-Signature-256` ở code, test, `.env.example`, `SECURITY_PLAN.md` |
+| H-4 | Drill FR-4 FAIL vì cooldown chặn lượt cảnh báo thứ hai (FR-3 dùng cùng key) | Trung bình | Drill đặt `ALERT_COOLDOWN_MINUTES=0`; cooldown giữ kiểm chứng riêng |
+| H-5 | `.env.example` thiếu 17 biến mới | Trung bình | Bổ sung + cập nhật bảng biến `SECURITY_PLAN.md` |
+| H-6 | Tài liệu thiếu 4 bảng vận hành và 3 endpoint | Trung bình | `DATABASE_SCHEMA.md` 22 bảng, `API_SPECIFICATION.md` 51 endpoint, thêm kiểm tra catalog ↔ ORM |
+
+### 17.4 Việc tiếp theo
+
+1. Chạy `ops_drill.py` định kỳ trên staging (chưa có lịch tự động).
+2. IaC cho bucket production thay vì chạy `tools/storage_policy.py` bằng tay.
+3. Kiểm thử tải cho `/health/ready` và `/metrics`.
