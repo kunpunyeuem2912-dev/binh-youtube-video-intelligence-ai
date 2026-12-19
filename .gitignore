@@ -232,3 +232,11 @@ ops-drill-report.json
 infra/observability/alertmanager/alertmanager.generated.yml
 # Dữ liệu runtime của stack giám sát (silence, notification log)
 infra/observability/data/
+
+# Cấu hình Prometheus sinh từ .env (chứa hash/mật khẩu + đường dẫn TLS)
+infra/observability/prometheus/web.generated.yml
+infra/observability/prometheus/prometheus.generated.yml
+infra/observability/prometheus/scrape_password
+
+# TLS dev tự ký (không commit)
+infra/observability/prometheus/tls/

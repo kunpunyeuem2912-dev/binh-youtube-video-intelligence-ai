@@ -311,3 +311,71 @@ docker compose up -d --force-recreate api           # trả API về STORAGE_BAC
 
 Lưu ý: `byvia_storage_up` có cache `STORAGE_HEALTH_CACHE_SECONDS` (mặc định 15s) nên số liệu đổi
 sau tối đa 15 giây; luật `ByviaStorageDown` cần 2 phút ở trạng thái lỗi mới chuyển `firing`.
+
+## 8.8 Prometheus có xác thực + TLS
+
+Mục tiêu: không ai query/xoá được dữ liệu giám sát khi chưa xác thực; giao thông trên dây được mã hoá.
+
+1. Sinh cấu hình (xem `infra/observability/README.md` §12):
+   `python3 tools/render_prometheus_config.py` với `PROMETHEUS_BASIC_AUTH_USER`,
+   `PROMETHEUS_BASIC_AUTH_PASSWORD`, `PROMETHEUS_BASIC_AUTH_PASSWORD_HASH`,
+   `PROMETHEUS_TLS_CERT_FILE`, `PROMETHEUS_TLS_KEY_FILE`.
+2. Trong `.env`: `PROMETHEUS_CONFIG_FILE=prometheus.generated.yml`,
+   `PROMETHEUS_WEB_CONFIG_FILE=web.generated.yml`, `PROMETHEUS_BASIC_AUTH_ENABLED=true`,
+   `PROMETHEUS_DATASOURCE_URL=https://prometheus:9090`.
+3. `docker compose --profile obs up -d --force-recreate prometheus grafana`.
+4. Kiểm tra:
+
+```bash
+TOKEN=$(printf '%s' "$PROM_USER:$PROM_PASSWORD" | base64 -w0)
+curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:9091/-/ready                      # 401
+curl -sk -o /dev/null -w '%{http_code}\n' -H "Authorization: Basic $TOKEN" \
+  https://127.0.0.1:9091/-/ready                                                              # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9091/-/ready                         # 400
+curl -sk -H "Authorization: Basic $TOKEN" https://127.0.0.1:9091/api/v1/targets \
+  | jq -r '.data.activeTargets[] | "\(.labels.job) \(.health)"'
+```
+
+5. Kỳ vọng: 401 / 200 / 400; cả `byvia-api` và `prometheus` đều `up`; Grafana datasource health `OK`.
+
+Lưu ý: bật `--web.enable-admin-api` là điều kiện để snapshot backup hoạt động; không mở Prometheus
+ra ngoài khi chưa bật xác thực. Chứng chỉ tự ký chỉ dùng trong dev (`PROMETHEUS_TLS_SKIP_VERIFY=true`).
+
+## 8.9 Backup và phục hồi dữ liệu giám sát
+
+Mục tiêu: mất máy vẫn dựng lại được lịch sử metric và silence.
+
+1. Chạy backup: `docker compose --profile obs --profile obs-backup run --rm --no-deps obs-backup`.
+2. Kiểm toàn vẹn: `python3 tools/backup_observability.py --verify /backups/manifest-<ts>.json`.
+3. Phục hồi thử vào thư mục tách biệt:
+   `python3 tools/backup_observability.py --restore /backups/manifest-<ts>.json --dest /tmp/restore`.
+4. Kỳ vọng: `/tmp/restore/snapshots/<snapshot>/...` và `/tmp/restore/alertmanager/{nflog,silences}`.
+5. Phục hồi thật (Prometheus): dừng service → chép thư mục snapshot vào `/prometheus/snapshots/`
+   → khởi động lại với `--storage.tsdb.path=/prometheus` (hoặc dùng `promtool tsdb` để tạo block).
+6. Phục hồi thật (Alertmanager): dừng service → giải nén `alertmanager/` vào `/alertmanager` → khởi động lại.
+7. Ghi kết quả (thời điểm, kích thước, thời gian phục hồi) vào biên bản diễn tập.
+
+## 8.10 IaC bucket S3 production (kiểm drift)
+
+Mục tiêu: cấu hình bucket không bị lệch âm thầm.
+
+```bash
+export S3_BUCKET=<bucket-prod> S3_REGION=<region>
+python3 tools/iac_s3.py plan     # xem lệch
+python3 tools/iac_s3.py apply    # áp dụng phần lệch (không xoá object)
+python3 tools/iac_s3.py verify   # exit 1 nếu còn drift → dùng trong cron/CI
+```
+
+Kiểm soát bắt buộc: versioning bật, mã hoá mặc định (SSE-S3 hoặc SSE-KMS), block public access
+đủ 4 cờ, lifecycle `abort-incomplete-multipart` 7 ngày và `expire-noncurrent-versions` 30 ngày,
+bucket policy `DenyInsecureTransport`. Công cụ **không** xoá object, không đổi tên bucket,
+không tắt versioning.
+
+## 8.11 Diễn tập định kỳ trên staging
+
+- Workflow `.github/workflows/ops-drill.yml` chạy 02:00 UTC thứ Hai hằng tuần (và `workflow_dispatch`):
+  dựng stack bằng docker compose, chờ `/health/ready` = 200, chạy `tools/ops_drill.py`,
+  lưu `ops-drill-report.json` (30 ngày) và log stack khi lỗi.
+- Máy staging tự quản: dùng cron/systemd timer gọi `python3 tools/ops_drill.py --report <path>`
+  với cùng điều kiện (stack đang chạy, `.env` đã có).
+- Không chạy diễn tập trên production. Diễn tập xong phải xoá dữ liệu tạm (`--only BK` tạo file trong `backups/`).

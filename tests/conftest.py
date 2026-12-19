@@ -12,6 +12,9 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from role_password_guard import restore_role_passwords, snapshot_role_passwords  # noqa: E402
 
 TEST_DB = os.environ.get("TEST_DB_NAME", "byvia_test")
 DB_HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1")
@@ -113,14 +116,18 @@ async def _truncate_all() -> None:
 @pytest.fixture(scope="session", autouse=True)
 def prepare_database():
     asyncio.run(_recreate_database())
+    passwords_before = asyncio.run(snapshot_role_passwords(ADMIN_DSN))
     from alembic import command
     from alembic.config import Config
 
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     config.set_main_option("prepend_sys_path", str(BACKEND))
-    command.upgrade(config, "head")
-    yield
+    try:
+        command.upgrade(config, "head")
+        yield
+    finally:
+        asyncio.run(restore_role_passwords(ADMIN_DSN, passwords_before))
 
 
 @pytest.fixture(autouse=True)

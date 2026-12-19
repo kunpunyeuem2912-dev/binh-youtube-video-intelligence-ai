@@ -105,10 +105,11 @@ python3 tools/check_docs_consistency.py
     cần superuser thì dùng `MIGRATION_DATABASE_URL` qua `create_async_engine` riêng, đừng đổi `DATABASE_URL`.
 27. Test cách ly phải **có dữ liệu thật** trong bảng được assert. `test_app_migrator_is_still_subject_to_rls` từng xanh giả vì
     assert `channels == 0` trên bảng rỗng (xem `SECURITY_PLAN.md` §17 F-3).
-28. Role `app_*` là **cấp cluster**: chạy `pytest` sẽ đặt lại mật khẩu role theo `APP_*_DB_PASSWORD` của conftest
-    (mặc định `*_dev_password`), làm container `api`/`worker` đang chạy mất kết nối nếu `.env` dùng mật khẩu khác.
-    Cách tránh: export `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD`
-    trùng `.env`, hoặc chạy `tools/align_db_role_passwords.sh` (đọc `.env`, `ALTER ROLE` lại, restart api/worker).
+28. Role `app_*` là **cấp cluster** và migration ghi `ALTER ROLE ... PASSWORD`. Từ Phase 7, `tests/role_password_guard.py`
+    chụp `pg_authid.rolpassword` trước khi migrate và trả lại nguyên verifier sau khi chạy xong (kể cả khi test fail),
+    nên `pytest` **không còn** làm `api`/`worker` mất kết nối. Nếu vẫn gặp `password authentication failed` (ví dụ do
+    chạy `alembic upgrade` tay hoặc công cụ khác đổi mật khẩu), khôi phục bằng
+    `tools/align_db_role_passwords.sh` hoặc `tools/repair_dev_credentials.py` rồi restart `api`/`worker`.
 29. Hàm policy gọi không schema-qualified vẫn an toàn (PostgreSQL lưu policy theo OID), nhưng role ứng dụng **không** được có
     `CREATE` trên `public`/database — đó là hàng rào thật chống shadowing (`0005` + test).
 30. **Danh tính RLS phải có chữ ký** (`0006`): `set_rls_context()`/`apply_rls()` tự ký `app.identity_sig` bằng
@@ -128,8 +129,9 @@ python3 tools/check_docs_consistency.py
     `INSERT … RETURNING` tenant trước khi membership tồn tại. Siết policy này theo membership sẽ làm đỏ toàn bộ luồng
     đăng ký (`new row violates row-level security policy for table "tenants"`). Đã thử và revert; xem R-3 ở
     `SECURITY_PLAN.md` §18.3.
-37. **Sau khi chạy `pytest`, mật khẩu role bị đặt lại** (`TEST_*_DB_PASSWORD`) → `api`/`worker` của stack dev chết với
-    `password authentication failed`. Chạy `sudo bash tools/align_db_role_passwords.sh` rồi `docker compose restart api worker`.
+37. **R-7 đã được xử lý tận gốc** bằng snapshot/restore verifier trong `tests/conftest.py` + `tests/role_password_guard.py`.
+    Test `tests/integration/test_role_password_restore.py` khoá hành vi này. Đừng bỏ guard để "chạy nhanh" — mất guard là
+    stack dev chết sau mỗi lần chạy test. Nếu cần khôi phục thủ công: `tools/align_db_role_passwords.sh` rồi restart.
 38. **`tenants_self_select/update` đòi membership từ `0007`** với hai ngoại lệ có kiểm soát: tenant rỗng
     (`app_tenant_has_no_members`) cho luồng đăng ký và lời mời đang chờ (`app_invitation_allows_membership`).
     Thêm luồng mới đọc tenant trước khi membership tồn tại → phải mở rộng policy **và** thêm test, nếu không
@@ -275,3 +277,14 @@ Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật my
 - Test suite local chạy đủ đường S3 bằng S3Mock:
   `TEST_S3_ENDPOINT=http://127.0.0.1:9090 TEST_S3_ACCESS_KEY=s3mock TEST_S3_SECRET_KEY=s3mock pytest`.
   Hai test rate-limit cần `TEST_REDIS_URL` (compose local không có Redis; CI có).
+
+39. **Prometheus có hai chế độ cấu hình**: `web.yml` (không xác thực, chỉ bind `127.0.0.1`) và `web.generated.yml`
+    (basic auth + TLS, sinh bằng `tools/render_prometheus_config.py`). File sinh ra nằm trong `.gitignore`; đừng commit
+    hash/mật khẩu. Prometheus tự scrape chính nó nên phải có **mật khẩu gốc** (hash bcrypt không dùng lại được).
+40. **Backup giám sát** dùng `tools/backup_observability.py` (snapshot API + tar + manifest SHA-256). Chạy trong service
+    `obs-backup` vì cần mount `prometheus-data` và `infra/observability/data/alertmanager`. Luôn `--verify` trước khi
+    `--restore`; `--restore` chỉ giải nén ra thư mục đích, không ghi vào volume đang chạy.
+41. **`tools/iac_s3.py` không bao giờ xoá object** và không tắt versioning; `apply` chỉ sửa phần drift. Trước khi chạy
+    `apply` lên bucket thật phải có phê duyệt của chủ dự án — mặc định chỉ chạy `plan`/`verify`.
+42. **Workflow `Ops drill (staging)`** chạy theo lịch (02:00 UTC thứ Hai) trên runner GitHub, dựng stack bằng
+    `docker compose` và chạy `tools/ops_drill.py`. Đừng thêm bước gọi dịch vụ trả phí vào workflow này.

@@ -156,3 +156,74 @@ Grafana có thể gửi email cảnh báo qua SMTP của bạn: đặt `GRAFANA_
 | Hosting | Stack này chạy trên cùng máy dev/VM nhỏ (1 vCPU/1 GB đủ cho vài chục series) |
 
 Không có dịch vụ trả phí nào được bật mặc định.
+
+## 12. Xác thực và TLS cho Prometheus (Phase 7)
+
+Prometheus mặc định chạy **không xác thực** với `web.yml`, chỉ chấp nhận được khi port bind
+`127.0.0.1`. Để mở cho staging/production, sinh cấu hình từ `.env`:
+
+```bash
+# 1. Tạo hash bcrypt (không cần cài gì thêm)
+docker run --rm httpd:2.4-alpine htpasswd -nbB byvia '<mật-khẩu-≥16-ký-tự>'
+# → byvia:$2y$05$...
+
+# 2. Sinh cấu hình (file 0640, đã gitignore)
+PROMETHEUS_BASIC_AUTH_USER=byvia \
+PROMETHEUS_BASIC_AUTH_PASSWORD='<mật-khẩu-≥16-ký-tự>' \
+PROMETHEUS_BASIC_AUTH_PASSWORD_HASH='$2y$05$...' \
+PROMETHEUS_TLS_CERT_FILE=/etc/prometheus/tls/fullchain.pem \
+PROMETHEUS_TLS_KEY_FILE=/etc/prometheus/tls/privkey.pem \
+PROMETHEUS_TLS_CERT_HOST_FILE=infra/observability/prometheus/tls/fullchain.pem \
+PROMETHEUS_TLS_KEY_HOST_FILE=infra/observability/prometheus/tls/privkey.pem \
+python3 tools/render_prometheus_config.py
+
+# 3. Bật trong .env rồi khởi động lại
+#   PROMETHEUS_CONFIG_FILE=prometheus.generated.yml
+#   PROMETHEUS_WEB_CONFIG_FILE=web.generated.yml
+#   PROMETHEUS_BASIC_AUTH_ENABLED=true
+#   PROMETHEUS_DATASOURCE_URL=https://prometheus:9090
+docker compose --profile obs up -d --force-recreate prometheus grafana
+```
+
+Renderer sinh 3 file: `web.generated.yml` (basic auth + TLS), `prometheus.generated.yml`
+(thêm `basic_auth` + `scheme: https` + `tls_config` cho job tự scrape), `scrape_password`
+(mật khẩu Prometheus dùng để tự scrape chính nó).
+
+Đã kiểm chứng trên stack thật:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `curl https://127.0.0.1:9091/-/ready` không credential | **401** |
+| `curl -H "Authorization: Basic $TOKEN" https://127.0.0.1:9091/-/ready` (TOKEN = base64 `user:password`) | **200** |
+| `curl http://127.0.0.1:9091/-/ready` (không TLS) | **400** |
+| Target `prometheus` (tự scrape qua TLS + basic auth) | **up** |
+| Grafana datasource `byvia-prometheus` (health + query) | **OK**, trả `byvia_db_up 1` |
+
+Ghi chú: `PROMETHEUS_TLS_SKIP_VERIFY=true` chỉ dùng cho chứng chỉ tự ký trong dev; production
+phải dùng CA thật và để `false`. Prometheus chạy `--web.enable-admin-api` để phục vụ snapshot
+backup — API này cho phép xoá series, nên chỉ mở khi đã bật xác thực/TLS.
+
+## 13. Backup dữ liệu giám sát
+
+```bash
+docker compose --profile obs --profile obs-backup up -d obs-backup   # chạy mỗi 24h
+# hoặc chạy một lần:
+docker compose --profile obs --profile obs-backup run --rm --no-deps obs-backup
+```
+
+`tools/backup_observability.py` gọi `POST /api/v1/admin/tsdb/snapshot`, nén snapshot + dữ liệu
+Alertmanager, ghi `manifest-<ts>.json` có SHA-256, giữ `OBS_BACKUP_KEEP` bản (mặc định 7).
+
+| Lệnh | Việc |
+|---|---|
+| `--verify <manifest>` | Kiểm SHA-256 từng archive, exit 1 nếu hỏng |
+| `--restore <manifest> --dest <dir>` | Kiểm rồi giải nén vào thư mục tách biệt (không đụng dữ liệu đang chạy) |
+
+Đã chạy thật: snapshot `20261219T125241Z-...` → `obs-prom-*.tar.gz` (38 KB) +
+`obs-am-*.tar.gz` (476 B) → `--verify` OK → `--restore` ra `/tmp/restore` có
+`snapshots/<name>/...` và `alertmanager/{nflog,silences}`.
+
+## 14. HA
+
+Xem `docs/adr/0002-monitoring-ha.md`: hiện dùng một node + backup/restore đã diễn tập;
+phương án HA 2 node và Thanos được phân tích kèm chi phí và tiêu chí chuyển đổi.

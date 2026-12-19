@@ -1,0 +1,5 @@
+# Cấu hình web mặc định của Prometheus: KHÔNG xác thực, KHÔNG TLS.
+# Chỉ chấp nhận được khi Prometheus bind 127.0.0.1 (dev). Staging/production:
+#   python3 tools/render_prometheus_config.py   # sinh web.generated.yml (basic auth + TLS)
+#   đặt PROMETHEUS_WEB_CONFIG_FILE=web.generated.yml trong .env
+basic_auth_users: {}

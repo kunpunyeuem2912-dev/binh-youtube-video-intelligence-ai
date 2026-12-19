@@ -1,13 +1,21 @@
 apiVersion: 1
 
+# `$VAR` được Grafana thay bằng biến môi trường của container (docker-compose truyền vào).
+# Mặc định dev: không xác thực, http. Staging/production: bật PROMETHEUS_BASIC_AUTH_ENABLED=true
+# và đặt PROMETHEUS_DATASOURCE_URL=https://prometheus:9090 (xem tools/render_prometheus_config.py).
 datasources:
   - name: Prometheus
     uid: byvia-prometheus
     type: prometheus
     access: proxy
-    url: http://prometheus:9090
+    url: $PROMETHEUS_DATASOURCE_URL
     isDefault: true
     editable: false
+    basicAuth: $PROMETHEUS_BASIC_AUTH_ENABLED
+    basicAuthUser: $PROMETHEUS_BASIC_AUTH_USER
+    secureJsonData:
+      basicAuthPassword: $PROMETHEUS_BASIC_AUTH_PASSWORD
     jsonData:
       timeInterval: 15s
       httpMethod: POST
+      tlsSkipVerify: $PROMETHEUS_TLS_SKIP_VERIFY

@@ -690,3 +690,57 @@ metric sai, kiểm tra retention, kiểm thử lại toàn bộ.
 2. IaC bucket production + drift check.
 3. Lịch chạy `tools/ops_drill.py` + lưu kết quả vào Report Center.
 4. Kiểm thử tải `/metrics` và `/health/ready` (Locust/k6 OSS).
+
+## 20. Phase 7 — Milestone 2: tách nhánh, TLS/auth, backup giám sát, IaC S3, lịch diễn tập (2026-12-19)
+
+### 20.1 Tách Phase 7 thành PR độc lập: **KHÔNG khả thi** (có bằng chứng)
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `merge-base origin/main phase-7-operational-excellence` | `374ffea` (đúng đầu `main`) |
+| Cherry-pick `e7fda74` (Phase 7 pre-work) lên `main` trong worktree tạm | **18 xung đột**: 11 `UU` (content) + 6 `DU` (modify/delete) + `OPERATIONS_CHECKLIST.md` |
+| File Phase 7 sửa nhưng **không tồn tại** trên `main` | `backup_worker.py`, `services/backup_runner.py`, `services/backup_destination.py`, `tools/ops_drill.py`, `tools/repair_dev_credentials.py`, `OPERATIONS_CHECKLIST.md` |
+| Cherry-pick `433c7d7` (observability) lên `main` | Xung đột `OPERATIONS_CHECKLIST.md`, `README.md`, `SECURITY_PLAN.md`, `TASK_TRACKER.md`, `backend/app/main.py`, `services/metrics.py` |
+| `7a932ee` | Sửa `services/metrics.py`, `rules/byvia.yml`, `infra/observability/README.md` — đều do Phase 7 tạo nên phụ thuộc chuỗi |
+
+**Kết luận**: Phase 7 phụ thuộc code Phase 4/5 (frontend, worker runtime, backup/storage, ops tooling).
+Theo yêu cầu, **dừng thao tác tách nhánh**, không sửa code để vượt test, không tạo PR giả độc lập.
+Worktree tạm và branch `phase-7-standalone` đã được xoá; `main` và PR #2 không bị chạm.
+
+Đề xuất: giữ PR #3 là **PR xếp tầng** (stacked) trên PR #2; khi PR #2 merge, PR #3 tự thu hẹp còn
+đúng phần Phase 7. Không merge PR nào khi chưa có phê duyệt.
+
+### 20.2 R-7 — xử lý tận gốc
+
+| Hạng mục | Nội dung |
+|---|---|
+| Nguyên nhân | Migration 0002/0004 ghi `ALTER ROLE ... PASSWORD` cho role **cấp cluster**; chạy test trên `byvia_test` vẫn đổi mật khẩu role mà stack dev dùng |
+| Cách sửa | `tests/role_password_guard.py`: chụp `pg_authid.rolpassword` trước khi migrate, trả lại nguyên verifier trong `finally` của fixture session |
+| Test | `tests/integration/test_role_password_restore.py` — tạo role tạm, đổi mật khẩu, restore, so verifier |
+| Bằng chứng | Verifier `app_rw` trước/sau khi chạy **toàn bộ** pytest giống nhau (xem §20.4) |
+
+### 20.3 Các hạng mục còn tồn đọng
+
+| # | Hạng mục | Trạng thái | Bằng chứng |
+|---|---|---|---|
+| 1 | Nghiên cứu HA monitoring | **Xong (tài liệu)** | `docs/adr/0002-monitoring-ha.md`: 4 phương án, chi phí, tiêu chí chuyển đổi; chọn "1 node + backup đã diễn tập", chưa triển khai HA thật vì chưa có máy thứ hai |
+| 2 | Backup volume Prometheus + Alertmanager | **Xong, chạy thật** | `tools/backup_observability.py` + service `obs-backup`; snapshot `20261219T125241Z-...`, archive 38 KB + 476 B, `--verify` OK, `--restore` ra `/tmp/restore` |
+| 3 | TLS + authentication cho Prometheus | **Xong, chạy thật** | `tools/render_prometheus_config.py`, `web.yml` mặc định; https không credential **401**, có credential **200**, http thường **400**, self-scrape **up**, Grafana datasource **OK** |
+| 4 | IaC bucket S3 production | **Xong (chưa áp lên bucket thật)** | `tools/iac_s3.py` `plan/apply/verify` (versioning, SSE, block public, lifecycle, deny non-TLS); 5 test đơn vị; **không chạy `apply` lên bucket production** (theo yêu cầu an toàn) |
+| 5 | Lịch chạy `ops_drill.py` trên staging | **Xong (workflow chưa chạy trên runner)** | `.github/workflows/ops-drill.yml` (02:00 UTC thứ Hai + dispatch), dựng stack, chờ ready, lưu report/log; script chuẩn bị `.env` đã kiểm `bash -n` và chạy thử |
+| 6 | R-7 PostgreSQL credentials | **Xong** | `tests/role_password_guard.py` + test; verifier không đổi sau full suite |
+
+### 20.4 Kết quả kiểm thử (2026-12-19)
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `pytest` toàn bộ | **433 passed, 11 skipped** (skip cần Redis/S3/tiến trình ngoài) |
+| Verifier `app_rw` trước/sau full suite | **giống nhau** (R-7 đã hết) |
+| `ruff check` / `ruff format --check` | sạch |
+| `mypy` | sạch |
+| `tools/check_docs_consistency.py` | **2930 kiểm tra PASS** |
+| Prometheus targets | `byvia-api` up, `prometheus` up (qua TLS + basic auth) |
+| Grafana datasource | health `OK`, query `byvia_db_up` = 1 |
+| Alertmanager | `/‑/ready` 200 (xác thực qua webhook sink trước đó) |
+| Backup/restore giám sát | verify OK, restore đủ `snapshots/` + `alertmanager/` |
+| GitHub Actions | xem §20.5 (cập nhật sau khi push) |

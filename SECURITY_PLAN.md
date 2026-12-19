@@ -177,6 +177,21 @@ Quy tắc:
 
 | Variable | Purpose | Secret? |
 |---|---|---|
+| PROMETHEUS_CONFIG_FILE | Tên file cấu hình Prometheus dùng khi khởi động (`prometheus.yml` hoặc bản sinh) | no |
+| PROMETHEUS_WEB_CONFIG_FILE | Tên file web config (`web.yml` không xác thực, `web.generated.yml` có auth/TLS) | no |
+| PROMETHEUS_BASIC_AUTH_ENABLED | Bật basic auth cho datasource Prometheus trong Grafana | no |
+| PROMETHEUS_BASIC_AUTH_USER | User basic auth của Prometheus (chỉ trong `.env`, không commit) | yes |
+| PROMETHEUS_BASIC_AUTH_PASSWORD | Mật khẩu gốc của user Prometheus, dùng cho tự scrape và Grafana | yes |
+| PROMETHEUS_BASIC_AUTH_PASSWORD_HASH | Hash bcrypt cho `basic_auth_users` của Prometheus | yes |
+| PROMETHEUS_TLS_CERT_FILE | Đường dẫn chứng chỉ TLS trong container Prometheus | no |
+| PROMETHEUS_TLS_KEY_FILE | Đường dẫn khoá TLS trong container Prometheus | yes |
+| PROMETHEUS_TLS_CERT_HOST_FILE | Đường dẫn chứng chỉ trên host để renderer kiểm tra tồn tại | no |
+| PROMETHEUS_TLS_KEY_HOST_FILE | Đường dẫn khoá TLS trên host để renderer kiểm tra tồn tại | yes |
+| PROMETHEUS_TLS_SKIP_VERIFY | Bỏ kiểm chứng chỉ (chỉ dev với chứng chỉ tự ký; production để false) | no |
+| PROMETHEUS_DATASOURCE_URL | URL Prometheus cho datasource Grafana (`https://prometheus:9090` khi bật TLS) | no |
+| PROMETHEUS_BACKUP_URL | URL Prometheus cho `tools/backup_observability.py` gọi API snapshot | no |
+| OBS_BACKUP_INTERVAL | Chu kỳ backup dữ liệu giám sát (giây), mặc định 86400 | no |
+| OBS_BACKUP_KEEP | Số manifest backup giám sát giữ lại trước khi xoá bản cũ | no |
 | APP_ENV | Môi trường chạy: development/test/production | no |
 | APP_NAME | Tên hiển thị trong log/metrics | no |
 | APP_BASE_URL | URL công khai của backend, dùng tạo link | no |
@@ -483,7 +498,11 @@ Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) 
 | R-4 | Chi phí xác minh: mỗi policy gọi hàm xác minh (HMAC + 1 dòng) | Thấp | Đo dev ~0,05 ms/lần; có thể cache theo transaction nếu Phase 2 tăng tải |
 | R-5 | `0006` cần credential mạnh (F-14) | Thấp | Chấp nhận, đã cô lập ở service `migrate` |
 | R-6 | `app_migrator` vẫn có thể `NO FORCE RLS` (chủ bảng) | Trung bình (cần credential) | Cô lập credential (F-1); **guard khởi động** của api/worker từ chối phục vụ nếu bất kỳ bảng `tenant_id` nào mất FORCE RLS (fail-closed, không rò dữ liệu âm thầm); test `test_startup_guard_refuses_table_without_force_rls` |
-| R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | Thấp (chỉ dev) | `tools/align_db_role_passwords.sh` + `TEST_*_DB_PASSWORD` trùng `.env` |
+| R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | **Đã xử lý tận gốc** | `tests/role_password_guard.py` chụp/trả lại verifier `pg_authid.rolpassword`; test `test_role_password_restore.py` |
+| R-8 | Prometheus mở `--web.enable-admin-api` (cần cho snapshot backup) | Trung bình nếu không xác thực | Chỉ bind `127.0.0.1`; staging/production bật basic auth + TLS bằng `tools/render_prometheus_config.py` |
+| R-9 | `PROMETHEUS_TLS_SKIP_VERIFY=true` bỏ kiểm chứng chỉ | Thấp (chỉ dev) | Chỉ dùng cho chứng chỉ tự ký; production để `false` và dùng CA thật |
+| R-10 | Backup giám sát nằm cùng máy với dữ liệu | Trung bình | Đẩy bản backup ra đích ngoài (S3 tương thích, trong hạn mức free tier) trước khi lên production; xem ADR 0002 |
+| R-11 | Mật khẩu Prometheus (`PROMETHEUS_BASIC_AUTH_PASSWORD`) nằm trong `.env` và `scrape_password` 0640 | Thấp | `.env` không commit (gitleaks trong CI); `scrape_password` gitignore, chỉ group `OBS_GID` đọc được |
 
 ## 19. Xác minh bảo mật cuối trước khi merge PR #1 (2026-12-18)
 
@@ -492,7 +511,7 @@ Báo cáo đầy đủ, có bảng PASS/FAIL và lệnh tái lập: **`SECURITY_
 Tóm tắt: 10/10 hạng mục PASS trên PostgreSQL 16 thật — kịch bản 2 tenant × 2 user (31 test mới trong
 `tests/isolation/test_final_verification.py`), 232 test toàn bộ xanh, migration `0001→0006` trên DB trống và
 `0005→0006` trên DB có dữ liệu, gitleaks quét 13 commit không phát hiện secret, `docker compose build` + stack healthy.
-Không còn lỗi **Critical/High**; rủi ro còn lại là R-1…R-7 ở §18.3.
+Không còn lỗi **Critical/High**; rủi ro còn lại là R-1…R-11 ở §18.3.
 
 Hai thay đổi code phát sinh từ vòng xác minh:
 

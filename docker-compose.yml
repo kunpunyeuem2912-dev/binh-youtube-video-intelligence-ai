@@ -216,12 +216,20 @@ services:
     profiles: ["obs"]
     restart: unless-stopped
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
+      - --config.file=/etc/prometheus/${PROMETHEUS_CONFIG_FILE:-prometheus.yml}
+      # web.yml = không xác thực (chỉ dùng khi bind 127.0.0.1). Staging/production:
+      # python3 tools/render_prometheus_config.py -> web.generated.yml (basic auth + TLS)
+      - --web.config.file=/etc/prometheus/${PROMETHEUS_WEB_CONFIG_FILE:-web.yml}
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
       # Trần dung lượng: dừng xoá theo thời gian nếu đĩa tới hạn (tránh đầy đĩa máy chủ)
       - --storage.tsdb.retention.size=2GB
       - --web.enable-lifecycle
+      # Cần cho snapshot TSDB trước khi backup (tools/backup_observability.py)
+      - --web.enable-admin-api
+    # Cho phép user `nobody` trong container đọc file cấu hình 0640 do renderer sinh ra
+    group_add:
+      - "${OBS_GID:-1000}"
     volumes:
       - ./infra/observability/prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
@@ -251,6 +259,32 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
 
+  # Backup dữ liệu giám sát (TSDB snapshot + dữ liệu Alertmanager) theo lịch.
+  # Chạy: docker compose --profile obs --profile obs-backup up -d
+  obs-backup:
+    image: python:3.12-alpine
+    profiles: ["obs-backup"]
+    restart: unless-stopped
+    entrypoint:
+      - python
+      - /tools/backup_observability.py
+      - --loop
+      - "${OBS_BACKUP_INTERVAL:-86400}"
+    environment:
+      PROMETHEUS_URL: "${PROMETHEUS_BACKUP_URL:-http://prometheus:9090}"
+      PROMETHEUS_BASIC_AUTH_USER: "${PROMETHEUS_BASIC_AUTH_USER:-}"
+      PROMETHEUS_BASIC_AUTH_PASSWORD: "${PROMETHEUS_BASIC_AUTH_PASSWORD:-}"
+      PROMETHEUS_TLS_SKIP_VERIFY: "${PROMETHEUS_TLS_SKIP_VERIFY:-false}"
+      OBS_BACKUP_KEEP: "${OBS_BACKUP_KEEP:-7}"
+    volumes:
+      - ./tools:/tools:ro
+      - prometheus-data:/data/prometheus
+      - ./infra/observability/data/alertmanager:/data/alertmanager:ro
+      - obs-backups:/backups
+    depends_on:
+      - prometheus
+      - alertmanager
+
   grafana:
     image: grafana/grafana-oss:11.3.0
     profiles: ["obs"]
@@ -273,6 +307,12 @@ services:
       GF_SMTP_FROM_ADDRESS: "${GRAFANA_SMTP_FROM:-byvia-alerts@example.com}"
       GF_SMTP_FROM_NAME: "BYVIA"
       GF_SMTP_SKIP_VERIFY: "${GRAFANA_SMTP_SKIP_VERIFY:-false}"
+      # Datasource Prometheus có xác thực/TLS (provisioning đọc các biến này)
+      PROMETHEUS_BASIC_AUTH_ENABLED: "${PROMETHEUS_BASIC_AUTH_ENABLED:-false}"
+      PROMETHEUS_BASIC_AUTH_USER: "${PROMETHEUS_BASIC_AUTH_USER:-}"
+      PROMETHEUS_BASIC_AUTH_PASSWORD: "${PROMETHEUS_BASIC_AUTH_PASSWORD:-}"
+      PROMETHEUS_TLS_SKIP_VERIFY: "${PROMETHEUS_TLS_SKIP_VERIFY:-false}"
+      PROMETHEUS_DATASOURCE_URL: "${PROMETHEUS_DATASOURCE_URL:-http://prometheus:9090}"
     volumes:
       - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
@@ -290,3 +330,4 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  obs-backups:
