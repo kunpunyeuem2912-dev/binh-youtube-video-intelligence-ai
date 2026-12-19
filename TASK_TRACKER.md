@@ -611,7 +611,8 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 | Cardinality histogram | 3 series `byvia_http_requests_total`, 24 series `byvia_http_request_duration_seconds_bucket` (8 bucket × 3 nhóm nhãn) |
 | Test toàn bộ với S3 thật | **411 passed, 2 skipped** (2 test cần Redis), exit 0 |
 | `mypy app` / `ruff check` / `ruff format --check` | 72 file mypy sạch; ruff sạch; 135 file format chuẩn |
-| `tools/check_docs_consistency.py` | **2801 kiểm tra PASS** |
+| `tools/check_docs_consistency.py` | **2829 kiểm tra PASS** |
+| CI GitHub Actions (run `50443698333`, `workflow_dispatch` trên nhánh `phase-7-operational-excellence`) | **4/4 job success**: Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks), Backend (lint + tests) |
 
 ### 18.3 Giới hạn đã biết (ghi rõ để không hiểu sai số liệu)
 
