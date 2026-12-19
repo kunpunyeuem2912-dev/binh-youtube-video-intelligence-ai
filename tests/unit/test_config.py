@@ -45,3 +45,26 @@ def test_production_accepts_config_without_migration_credential():
         MIGRATION_DATABASE_URL="",
     )
     settings.validate_for_startup()
+
+
+def test_multiple_workers_reject_in_process_http_metrics():
+    """Số liệu HTTP nằm trong tiến trình: nhiều worker mà vẫn bật là số liệu sai."""
+    settings = Settings(**BASE, DATABASE_URL="postgresql+asyncpg://u:p@h/db", WEB_CONCURRENCY=4)
+    with pytest.raises(RuntimeError, match="METRICS_HTTP_SERIES"):
+        settings.validate_for_startup()
+
+
+def test_multiple_workers_allowed_when_http_series_disabled():
+    settings = Settings(
+        **BASE,
+        DATABASE_URL="postgresql+asyncpg://u:p@h/db",
+        WEB_CONCURRENCY=4,
+        METRICS_HTTP_SERIES=False,
+    )
+    settings.validate_for_startup()
+
+
+def test_web_concurrency_must_be_positive():
+    settings = Settings(**BASE, DATABASE_URL="postgresql+asyncpg://u:p@h/db", WEB_CONCURRENCY=0)
+    with pytest.raises(RuntimeError, match="WEB_CONCURRENCY"):
+        settings.validate_for_startup()

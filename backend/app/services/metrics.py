@@ -52,7 +52,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import APP_VERSION
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.models.ops import AlertDelivery, BackupRun, RestoreDrill
 from app.services import request_metrics
 from app.services.storage import storage_health
@@ -443,8 +443,20 @@ def _process_samples(settings: Settings, moment: datetime) -> list[MetricSample]
 
 
 def _http_samples() -> list[MetricSample]:
+    settings = get_settings()
+    enabled = settings.METRICS_HTTP_SERIES
+    samples: list[MetricSample] = [
+        MetricSample(
+            "byvia_http_metrics_enabled",
+            "1 nếu series HTTP đang bật (chỉ đúng khi API chạy một worker).",
+            "gauge",
+            1.0 if enabled else 0.0,
+            {"workers": str(settings.WEB_CONCURRENCY)},
+        )
+    ]
+    if not enabled:
+        return samples
     requests, durations = request_metrics.snapshot()
-    samples: list[MetricSample] = []
     for request_series in requests:
         samples.append(
             MetricSample(

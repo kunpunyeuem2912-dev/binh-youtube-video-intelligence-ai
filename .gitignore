@@ -227,3 +227,8 @@ backups-offsite/
 
 # Báo cáo diễn tập vận hành (sinh tự động, không commit)
 ops-drill-report.json
+
+# Sinh từ .env, có thể chứa webhook URL / mật khẩu SMTP
+infra/observability/alertmanager/alertmanager.generated.yml
+# Dữ liệu runtime của stack giám sát (silence, notification log)
+infra/observability/data/

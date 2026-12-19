@@ -611,7 +611,7 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 | Cardinality histogram | 3 series `byvia_http_requests_total`, 24 series `byvia_http_request_duration_seconds_bucket` (8 bucket × 3 nhóm nhãn) |
 | Test toàn bộ với S3 thật | **411 passed, 2 skipped** (2 test cần Redis), exit 0 |
 | `mypy app` / `ruff check` / `ruff format --check` | 72 file mypy sạch; ruff sạch; 135 file format chuẩn |
-| `tools/check_docs_consistency.py` | **2829 kiểm tra PASS** |
+| `tools/check_docs_consistency.py` | **2876 kiểm tra PASS** |
 | CI GitHub Actions (run `50443698333`, `workflow_dispatch` trên nhánh `phase-7-operational-excellence`) | **4/4 job success**: Docs consistency, Security (bandit + pip-audit), Secret scan (gitleaks), Backend (lint + tests) |
 
 ### 18.3 Giới hạn đã biết (ghi rõ để không hiểu sai số liệu)
@@ -620,7 +620,7 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 |---|---|---|
 | Counter/histogram HTTP nằm trong tiến trình API | Chỉ đúng khi API chạy 1 uvicorn worker (compose hiện tại) | Tăng worker thì chuyển `prometheus_client` multiprocess hoặc scrape từng worker |
 | Prometheus giữ 15 ngày | Không có lịch sử dài hạn | Tăng `--storage.tsdb.retention.time` hoặc remote storage |
-| Alertmanager receiver rỗng | Chưa gửi ra ngoài | Nối webhook/email trong `alertmanager.yml`; app đã tự gửi email/webhook/Slack cho backup/storage/restore |
+| Alertmanager receiver mặc định rỗng | Không gửi ra ngoài khi chưa cấu hình | Render từ `.env` bằng `tools/render_alertmanager_config.py` (đã kiểm chứng gửi thật, xem §19) |
 | Cảnh báo DB down làm mất series backup/drill | Alert backup tự `inactive` khi DB chết | Đã có `ByviaDatabaseDown` làm cảnh báo gốc; cố ý không ghi 0 giả |
 | Port Prometheus 9091 | 9090 trên host đã dùng cho `s3mock` | Đổi mapping nếu môi trường khác |
 | Chạy test suite trên cluster dev đổi mật khẩu role DB | API/worker dev mất kết nối (`password authentication failed`) | Chạy `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi `docker compose restart api worker`; đã có trong `OPERATIONS_CHECKLIST.md` §8.5 |
@@ -631,3 +631,61 @@ Biên bản đầy đủ (bảng PASS/FAIL + bằng chứng từng mục): `OPER
 2. Lịch chạy `tools/ops_drill.py` tự động trên staging và lưu kết quả.
 3. Kiểm thử tải `/health/ready`, `/metrics`; đo latency/throughput/tài nguyên; mô phỏng DB/storage sự cố.
 4. Nối receiver thật cho Alertmanager (webhook/email) và kiểm chứng nhận được cảnh báo ngoài Prometheus.
+
+## 19. Phase 7 — Milestone 1 vòng 2: hoàn thiện observability (2026-12-19)
+
+Phạm vi: quản lý git an toàn, nối kênh nhận cảnh báo, kiểm chứng sự cố storage, chặn cấu hình
+metric sai, kiểm tra retention, kiểm thử lại toàn bộ.
+
+### 19.1 Kết quả phân loại
+
+| Hạng mục | Kết quả | Bằng chứng |
+|---|---|---|
+| Trạng thái git của nhánh Phase 7 | **PASS** | `merge-base origin/main phase-7-operational-excellence` = `374ffea` (đúng đầu `main`); nhánh đi trước `main` 15 commit; 2 commit Phase 7 riêng (`433c7d7`, `edb8822`) |
+| PR #2 giữ nguyên | **PASS** | `gh pr view 2`: `state=OPEN`, `head=phase-4-frontend-runtime-hardening`, `base=main`, `MERGEABLE`; không fast-forward, không rebase, không merge |
+| Alertmanager có kênh nhận cấu hình được | **PASS** | `tools/render_alertmanager_config.py` render từ `.env`, file `0600` + gitignore; `amtool check-config` → `1 receivers` |
+| Gửi cảnh báo thật tới kênh nhận | **PASS** | Sink cục bộ nhận webhook `firing` + `resolved` cho `ByviaBackupStale`, `firing` + `resolved` cho `ByviaStorageDown` |
+| Cảnh báo khi DB sự cố | **PASS** | `ByviaDatabaseDown` `firing` (05:21:31Z), `/metrics` 200 với `byvia_db_up 0` |
+| Cảnh báo khi storage sự cố | **PASS** | Dừng `s3mock` → `byvia_storage_up 0`, `/health/ready` 503, `ByviaStorageDown` `firing` (05:21:31Z), Alertmanager `active`; hồi phục → `inactive` + webhook `resolved` |
+| Chặn cấu hình nhiều worker gây sai số | **PASS** | `WEB_CONCURRENCY>1` + `METRICS_HTTP_SERIES=true` → `validate_for_startup` raise; 3 test mới |
+| Công tắc tắt series HTTP | **PASS** | `METRICS_HTTP_SERIES=false` → `/metrics` chỉ còn `byvia_http_metrics_enabled{workers} 0`; 1 test mới; cảnh báo `ByviaHttpMetricsDisabled` |
+| Kế hoạch multiprocess | **PASS** | `docs/adr/0001-prometheus-multiprocess.md` (8 bước, tiêu chí nghiệm thu, phương án đã loại) |
+| Retention và dung lượng | **PASS** | `storage.tsdb.retention.time=15d`, `storage.tsdb.retention.size=2GiB` (đã xác nhận qua `/api/v1/status/flags`); 822 series, 1.6 MB đĩa sau ~1 giờ |
+| Prometheus targets | **PASS** | `byvia-api=up`, `prometheus=up` |
+| Dashboard Grafana | **PASS** | 28 panel nạp từ provisioning; truy vấn `byvia_db_up` qua datasource `byvia-prometheus` → `1` |
+| 15 luật cảnh báo | **PASS** | `byvia-availability` 4, `byvia-backup` 3, `byvia-restore-drill` 2, `byvia-api` 5, `byvia-alerting` 1 |
+| Kiểm thử toàn bộ | **PASS** | 424 test thu thập, 422 pass, 2 skip (cần Redis thật), exit 0 |
+| CI GitHub Actions | **PASS** | 4/4 job success (Docs, Security bandit+pip-audit, gitleaks, Backend lint+test) — run `50446760493` |
+| Gửi email thật qua SMTP | **TODO** | Đã render + kiểm cấu hình; chưa có SMTP thật để gửi (không dùng credential giả) |
+| Multiprocess thật (nhiều worker) | **TODO** | Mới có ADR + chặn cấu hình sai; chưa refactor sang `prometheus_client` |
+| PR riêng cho Phase 7 | **PASS (chuẩn bị)** | Nhánh đủ điều kiện tạo PR vào `main` (main là tổ tiên, không xung đột); PR mở dạng **draft**, không merge |
+| Production-ready | **FAIL (cố ý)** | Thiếu receiver thật, TLS/reverse proxy, IaC, lịch drill tự động — xem §19.3 |
+
+### 19.2 Cấu hình mới trong vòng này
+
+| Thành phần | Thay đổi |
+|---|---|
+| `tools/render_alertmanager_config.py` | Render `alertmanager.generated.yml` (0600, gitignore) từ `ALERTMANAGER_*` + `SMTP_*`; từ chối `http://` nếu không bật cờ |
+| `tools/alert_sink.py` | Sink webhook cục bộ để kiểm chứng gửi thật, không cần credential |
+| `docker-compose.yml` | Alertmanager dùng file sinh nếu có, chạy bằng `${OBS_UID}:${OBS_GID}`, dữ liệu ở `infra/observability/data/`; Prometheus thêm `--storage.tsdb.retention.size=2GB` |
+| `backend/app/core/config.py` | `WEB_CONCURRENCY`, `METRICS_HTTP_SERIES` + 2 luật kiểm tra cấu hình |
+| `backend/app/services/metrics.py` | `byvia_http_metrics_enabled{workers}`, tắt series HTTP khi cấu hình yêu cầu |
+| `infra/observability/prometheus/rules/byvia.yml` | Thêm `ByviaHttpMetricsDisabled` (15 luật) |
+| Tài liệu | `infra/observability/README.md` (§2, §3, §5, §7), `OPERATIONS_CHECKLIST.md` §8.6–8.7, `SECURITY_PLAN.md` 8 biến mới, `.env.example` |
+
+### 19.3 Hạn chế chưa xử lý (không được tuyên bố production-ready)
+
+1. **Kênh nhận thật chưa nối**: mặc định receiver rỗng; phải đặt `ALERTMANAGER_WEBHOOK_URL`/`ALERTMANAGER_EMAIL_TO` và render lại. Email chưa gửi thật lần nào.
+2. **Một worker**: series HTTP chỉ đúng với `WEB_CONCURRENCY=1`; scale ngang cần ADR 0001.
+3. **Không có HA**: Prometheus/Alertmanager/Grafana chạy single instance, không replica, không backup volume.
+4. **Không có TLS/xác thực trước Prometheus**: chỉ bind loopback; production phải đặt sau reverse proxy có TLS + auth (hoặc `METRICS_TOKEN`).
+5. **Silence/notification log** nằm trong `infra/observability/data/alertmanager` (bind mount, gitignore) — chưa backup.
+6. **Chưa có IaC** cho bucket S3 production và chưa có lịch chạy `tools/ops_drill.py`.
+7. **s3mock mất dữ liệu sau restart** (retain=false): sau `docker start byvia-s3mock-1` phải tạo lại bucket, nếu không `byvia_storage_up` = 0.
+
+### 19.4 Việc tiếp theo (Milestone 2)
+
+1. Nối receiver thật (webhook nội bộ hoặc email) và bật thông báo cho người trực.
+2. IaC bucket production + drift check.
+3. Lịch chạy `tools/ops_drill.py` + lưu kết quả vào Report Center.
+4. Kiểm thử tải `/metrics` và `/health/ready` (Locust/k6 OSS).

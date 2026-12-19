@@ -278,6 +278,14 @@ Quy tắc:
 | GRAFANA_SMTP_ENABLED | Bật gửi email cảnh báo từ Grafana | no |
 | GRAFANA_SMTP_FROM | Địa chỉ người gửi của Grafana (phải có domain đầy đủ) | no |
 | GRAFANA_SMTP_SKIP_VERIFY | Bỏ kiểm chứng chỉ TLS khi SMTP nội bộ tự ký | no |
+| ALERTMANAGER_WEBHOOK_URL | Webhook nhận cảnh báo hạ tầng; chỉ render vào file cục bộ 0600 (gitignore), không commit | no |
+| ALERTMANAGER_EMAIL_TO | Hộp thư nhận cảnh báo hạ tầng qua SMTP | no |
+| ALERTMANAGER_ALLOW_INSECURE_HTTP | Cho phép webhook `http://` (chỉ mạng nội bộ); mặc định từ chối | no |
+| ALERTMANAGER_SMTP_REQUIRE_TLS | Bắt buộc STARTTLS khi Alertmanager gửi email | no |
+| OBS_UID | UID chạy container Alertmanager để đọc được file cấu hình 0600 | no |
+| OBS_GID | GID chạy container Alertmanager | no |
+| WEB_CONCURRENCY | Số worker API; >1 phải tắt `METRICS_HTTP_SERIES` hoặc dùng multiprocess | no |
+| METRICS_HTTP_SERIES | Bật/tắt series HTTP trong `/metrics` (mặc định bật, chỉ đúng với 1 worker) | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |

@@ -219,6 +219,8 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
+      # Trần dung lượng: dừng xoá theo thời gian nếu đĩa tới hạn (tránh đầy đĩa máy chủ)
+      - --storage.tsdb.retention.size=2GB
       - --web.enable-lifecycle
     volumes:
       - ./infra/observability/prometheus:/etc/prometheus:ro
@@ -232,12 +234,20 @@ services:
     image: prom/alertmanager:v0.27.0
     profiles: ["obs"]
     restart: unless-stopped
-    command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
-      - --storage.path=/alertmanager
+    # Ưu tiên file sinh từ .env (tools/render_alertmanager_config.py) để không commit credential.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cfg=/etc/alertmanager/alertmanager.generated.yml
+        [ -f "$$cfg" ] || cfg=/etc/alertmanager/alertmanager.yml
+        echo "alertmanager dùng cấu hình: $$cfg"
+        exec /bin/alertmanager --config.file=$$cfg --storage.path=/alertmanager
+    # Chạy bằng UID của người tạo file cấu hình để đọc được file 0600 (image mặc định là nobody).
+    user: "${OBS_UID:-1000}:${OBS_GID:-1000}"
     volumes:
       - ./infra/observability/alertmanager:/etc/alertmanager:ro
-      - alertmanager-data:/alertmanager
+      - ./infra/observability/data/alertmanager:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"
 

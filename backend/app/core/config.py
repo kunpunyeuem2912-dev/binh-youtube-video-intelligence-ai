@@ -89,6 +89,9 @@ class Settings(BaseSettings):
 
     METRICS_ENABLED: bool = True
     METRICS_TOKEN: str = ""
+    # Counter/histogram HTTP sống trong bộ nhớ tiến trình: chỉ đúng khi 1 worker.
+    METRICS_HTTP_SERIES: bool = True
+    WEB_CONCURRENCY: int = 1
 
     MAINTENANCE_MODE: bool = False
     MAINTENANCE_MESSAGE: str = "Hệ thống đang bảo trì, vui lòng thử lại sau."
@@ -287,6 +290,15 @@ class Settings(BaseSettings):
             problems.append("RESTORE_DRILL_KEEP_DIRS không được âm")
         if self.METRICS_TOKEN.strip() and len(self.METRICS_TOKEN) < 16:
             problems.append("METRICS_TOKEN phải >= 16 ký tự khi đặt")
+        if self.WEB_CONCURRENCY < 1:
+            problems.append("WEB_CONCURRENCY phải >= 1")
+        if self.WEB_CONCURRENCY > 1 and self.METRICS_HTTP_SERIES:
+            problems.append(
+                f"WEB_CONCURRENCY={self.WEB_CONCURRENCY} nhưng METRICS_HTTP_SERIES=true: "
+                "counter/histogram HTTP nằm trong bộ nhớ từng worker nên số liệu sẽ sai. "
+                "Đặt METRICS_HTTP_SERIES=false (chấp nhận thiếu số liệu HTTP) hoặc chuyển sang "
+                "prometheus_client multiprocess theo docs/adr/0001-prometheus-multiprocess.md"
+            )
         if problems:
             raise RuntimeError("Cấu hình không hợp lệ: " + "; ".join(problems))
 

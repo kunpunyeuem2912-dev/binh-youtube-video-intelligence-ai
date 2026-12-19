@@ -120,6 +120,17 @@ groups:
           summary: "Số request đang xử lý đồng thời trên 50"
           description: "Nguy cơ nghẽn worker/uvicorn; xem tải và thời gian xử lý."
 
+      - alert: ByviaHttpMetricsDisabled
+        expr: byvia_http_metrics_enabled == 0
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Series HTTP đang tắt (METRICS_HTTP_SERIES=false)"
+          description: >-
+            Cố ý khi chạy nhiều worker (xem docs/adr/0001-prometheus-multiprocess.md).
+            Nếu không cố ý, bật lại để có số liệu tỉ lệ lỗi và độ trễ.
+
       - alert: ByviaMetricsCardinalityOverflow
         expr: increase(byvia_http_metrics_overflow_series[1h]) > 0
         for: 5m

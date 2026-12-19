@@ -253,3 +253,61 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/health/ready   # 
 
 Triệu chứng trên monitoring: `byvia_db_up 0`, `ByviaDatabaseDown` firing, trong khi container `db`
 vẫn `healthy`. Đây là lỗi môi trường dev, **không** phải sự cố dữ liệu production.
+
+### 8.6 Diễn tập: kiểm chứng Alertmanager gửi cảnh báo thật (không cần credential)
+
+Mục tiêu: chứng minh chuỗi Prometheus → Alertmanager → kênh nhận hoạt động, không dùng webhook giả.
+
+```bash
+# 1. Sink cục bộ trong cùng mạng docker (chỉ để kiểm thử)
+docker run -d --rm --name byvia-alert-sink --network byvia_default \
+    -v "$PWD/tools:/tools:ro" python:3.12-slim python /tools/alert_sink.py --port 9099
+
+# 2. Render cấu hình trỏ vào sink (http nội bộ nên phải bật cờ cho phép)
+ALERTMANAGER_WEBHOOK_URL=http://byvia-alert-sink:9099/hook \
+ALERTMANAGER_ALLOW_INSECURE_HTTP=true \
+    python3 tools/render_alertmanager_config.py
+docker compose --profile obs up -d --force-recreate alertmanager
+
+# 3. Kiểm cấu hình rồi chờ một cảnh báo thật (hoặc bắn tay)
+docker compose --profile obs run --rm --entrypoint amtool alertmanager \
+    check-config /etc/alertmanager/alertmanager.generated.yml
+docker exec byvia-alertmanager-1 amtool --alertmanager.url=http://localhost:9093 \
+    alert add byvia_manual_check severity=warning note="diễn tập"
+
+# 4. Đọc payload nhận được
+docker logs byvia-alert-sink | tail -3
+```
+
+Kết quả đã đạt (2025-12-19): sink nhận `firing` + `resolved` cho `ByviaBackupStale`,
+`firing` + `resolved` cho `ByviaStorageDown`.
+
+Dọn dẹp: `docker stop byvia-alert-sink`, xoá `infra/observability/alertmanager/alertmanager.generated.yml`,
+rồi `docker compose --profile obs up -d --force-recreate alertmanager` (quay về receiver rỗng).
+
+### 8.7 Diễn tập: cảnh báo khi storage mất kết nối
+
+```bash
+# Chuẩn bị: API dùng S3 trỏ vào s3mock
+docker compose --profile s3 up -d s3mock
+STORAGE_BACKEND=s3 STORAGE_S3_BUCKET=byvia-dev STORAGE_S3_ENDPOINT=http://s3mock:9090 \
+STORAGE_S3_ACCESS_KEY=test STORAGE_S3_SECRET_KEY=test \
+    docker compose up -d --force-recreate api
+curl -s -X PUT http://127.0.0.1:9090/byvia-dev      # tạo bucket nếu chưa có
+curl -s http://127.0.0.1:8000/metrics | grep '^byvia_storage_up '   # = 1
+
+# Gây sự cố
+docker stop byvia-s3mock-1
+sleep 30; curl -s http://127.0.0.1:8000/metrics | grep '^byvia_storage_up '  # = 0
+curl -s http://127.0.0.1:8000/health/ready          # 503 (storage: error)
+sleep 150; curl -s http://127.0.0.1:9093/api/v2/alerts   # ByviaStorageDown active
+
+# Hồi phục
+docker start byvia-s3mock-1
+curl -s -X PUT http://127.0.0.1:9090/byvia-dev      # s3mock mất dữ liệu sau restart
+sleep 60; curl -s http://127.0.0.1:8000/metrics | grep '^byvia_storage_up '  # = 1
+docker compose up -d --force-recreate api           # trả API về STORAGE_BACKEND=local trong .env
+```
+
+Lưu ý: `byvia_storage_up` có cache `STORAGE_HEALTH_CACHE_SECONDS` (mặc định 15s) nên số liệu đổi
+sau tối đa 15 giây; luật `ByviaStorageDown` cần 2 phút ở trạng thái lỗi mới chuyển `firing`.

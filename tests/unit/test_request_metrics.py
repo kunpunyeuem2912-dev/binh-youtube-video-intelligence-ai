@@ -87,3 +87,21 @@ def test_reset_clears_everything() -> None:
     assert requests == []
     assert durations == []
     assert request_metrics.in_flight() == 0
+
+
+def test_http_samples_respects_disabled_switch(monkeypatch):
+    """Khi tắt series HTTP (nhiều worker), /metrics chỉ còn cờ trạng thái, không có số liệu sai."""
+    from app.core.config import Settings, get_settings
+    from app.services import metrics, request_metrics
+
+    request_metrics.reset()
+    request_metrics.observe("GET", "/api/v1/health", 200, 0.01)
+    monkeypatch.setattr(
+        metrics, "get_settings", lambda: Settings(SECRET_KEY="x" * 48, METRICS_HTTP_SERIES=False)
+    )
+    get_settings.cache_clear()
+    samples = metrics._http_samples()
+    names = {sample.name for sample in samples}
+    assert names == {"byvia_http_metrics_enabled"}
+    assert samples[0].value == 0.0
+    get_settings.cache_clear()
