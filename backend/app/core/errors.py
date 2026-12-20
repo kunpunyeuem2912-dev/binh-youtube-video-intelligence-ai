@@ -78,6 +78,12 @@ class QuotaExceededError(AppError):
     default_message = "Đã dùng hết quota cho phép."
 
 
+class StorageUnavailableError(AppError):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "STORAGE_UNAVAILABLE"
+    default_message = "Không đọc được nội dung báo cáo từ kho lưu trữ."
+
+
 class FeatureDisabledError(AppError):
     status_code = status.HTTP_403_FORBIDDEN
     code = "FEATURE_DISABLED"

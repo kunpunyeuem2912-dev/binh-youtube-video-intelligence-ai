@@ -7,7 +7,10 @@ Exit code 0 = tất cả kiểm tra xanh, 1 = có lỗi.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -22,8 +25,9 @@ TRACKER = ROOT / "TASK_TRACKER.md"
 README = ROOT / "README.md"
 ENV = ROOT / ".env.example"
 AGENTS_MD = ROOT / "AGENTS.md"
+OPS = ROOT / "OPERATIONS_CHECKLIST.md"
 
-REQUIRED_DOCS = [ARCH, DB, API, SEC, PLAN, TRACKER, README, ENV, AGENTS_MD]
+REQUIRED_DOCS = [ARCH, DB, API, SEC, PLAN, TRACKER, README, ENV, AGENTS_MD, OPS]
 
 EP_ID = re.compile(r"\b[A-Z]{3,4}-\d{2}\b")
 ENV_KEY = re.compile(r"^([A-Z][A-Z0-9_]*)=", re.MULTILINE)
@@ -32,6 +36,8 @@ FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
 VALID_METHODS = {"GET", "POST", "PATCH", "PUT", "DELETE"}
 VALID_AUTH = {"public", "access", "refresh_cookie", "owner_admin", "admin"}
 VALID_STATUS = {"todo", "in_progress", "done", "blocked"}
+EXPECTED_TABLES = 22
+EXPECTED_ENDPOINTS = 51
 
 failures: list[str] = []
 checks = 0
@@ -67,7 +73,10 @@ def tables(path: Path) -> list[dict]:
         line = lines[i].lstrip()
         if line.startswith("|") and i + 1 < len(lines):
             sep = lines[i + 1].strip()
-            if sep.startswith("|") and set(sep.replace("|", "").replace("-", "").replace(":", "").strip()) == set():
+            if (
+                sep.startswith("|")
+                and set(sep.replace("|", "").replace("-", "").replace(":", "").strip()) == set()
+            ):
                 header = cells(lines[i])
                 rows = []
                 i += 2
@@ -100,7 +109,10 @@ def check_docs_exist() -> None:
     for doc in REQUIRED_DOCS:
         check(doc.exists(), f"Thiếu tài liệu: {doc.relative_to(ROOT)}")
         if doc.exists():
-            check(len(doc.read_text(encoding="utf-8").strip()) > 200, f"Tài liệu quá ngắn: {doc.relative_to(ROOT)}")
+            check(
+                len(doc.read_text(encoding="utf-8").strip()) > 200,
+                f"Tài liệu quá ngắn: {doc.relative_to(ROOT)}",
+            )
 
 
 # ---------------------------------------------------------------- 2. agent nhất quán
@@ -130,13 +142,23 @@ def check_agents() -> None:
         for row in db_tab["rows"]:
             if clean(row[0]) == "agent_key":
                 db_keys = {v.strip() for v in BACKTICK.findall(row[1])}
-    check(keys == db_keys, f"agent_key trong DB enum lệch kiến trúc: thiếu={sorted(keys - db_keys)} thừa={sorted(db_keys - keys)}")
+    check(
+        keys == db_keys,
+        f"agent_key trong DB enum lệch kiến trúc: "
+        f"thiếu={sorted(keys - db_keys)} thừa={sorted(db_keys - keys)}",
+    )
 
     worker_phases = {k: v for k, v in phases.items() if k != "master_director"}
     impl_phases = {p for p in worker_phases.values() if p != "-"}
     check(impl_phases <= {"3", "5", "6"}, f"Agent có phase ngoài kế hoạch: {sorted(impl_phases)}")
-    check(sum(1 for p in worker_phases.values() if p == "3") == 4, "Phase 3 phải có đúng 4 agent (theo DEVELOPMENT_PLAN)")
-    check(sum(1 for p in worker_phases.values() if p in {"3", "5", "6"}) == 10, "10 agent phải được phân bổ ở Phase 3/5/6")
+    check(
+        sum(1 for p in worker_phases.values() if p == "3") == 4,
+        "Phase 3 phải có đúng 4 agent (theo DEVELOPMENT_PLAN)",
+    )
+    check(
+        sum(1 for p in worker_phases.values() if p in {"3", "5", "6"}) == 10,
+        "10 agent phải được phân bổ ở Phase 3/5/6",
+    )
 
     agents_readme = ROOT / "agents" / "README.md"
     text = agents_readme.read_text(encoding="utf-8") if agents_readme.exists() else ""
@@ -181,7 +203,7 @@ def load_api_endpoints() -> dict[str, dict]:
             "method": clean(row[method_col]).upper(),
             "path": clean(row[path_col]),
             "auth": clean(row[auth_col]),
-            "tables": {t for t in BACKTICK.findall(row[tables_col])},
+            "tables": set(BACKTICK.findall(row[tables_col])),
         }
     return endpoints
 
@@ -190,8 +212,11 @@ def check_db_api() -> None:
     catalog = load_db_catalog()
     endpoints = load_api_endpoints()
 
-    check(len(catalog) == 18, f"Catalog phải có 18 bảng, đang có {len(catalog)}")
-    check(len(endpoints) == 48, f"API phải có 48 endpoint, đang có {len(endpoints)}")
+    check(len(catalog) == EXPECTED_TABLES, f"Catalog phải có {EXPECTED_TABLES} bảng, đang có {len(catalog)}")
+    check(
+        len(endpoints) == EXPECTED_ENDPOINTS,
+        f"API phải có {EXPECTED_ENDPOINTS} endpoint, đang có {len(endpoints)}",
+    )
 
     total_declared = re.search(r"Tổng:\s*\*\*(\d+)\s*endpoint\*\*", API.read_text(encoding="utf-8"))
     check(total_declared is not None, "API_SPECIFICATION.md thiếu dòng 'Tổng: **N endpoint**'")
@@ -216,16 +241,22 @@ def check_db_api() -> None:
                 api_by_table[table].add(eid)
 
     for name, info in catalog.items():
-        check(info["endpoints"] == api_by_table[name],
-              f"Bảng '{name}' lệch endpoint: catalog-only={sorted(info['endpoints'] - api_by_table[name])} "
-              f"api-only={sorted(api_by_table[name] - info['endpoints'])}")
+        check(
+            info["endpoints"] == api_by_table[name],
+            f"Bảng '{name}' lệch endpoint: catalog-only={sorted(info['endpoints'] - api_by_table[name])} "
+            f"api-only={sorted(api_by_table[name] - info['endpoints'])}",
+        )
         check(len(info["endpoints"]) > 0, f"Bảng '{name}' không được endpoint nào sử dụng")
 
     tableless = {"SYS-01", "SYS-02", "AGT-01", "AGT-02", "AUTH-08"}
     referenced = {e for info in catalog.values() for e in info["endpoints"]}
     for eid, ep in endpoints.items():
         if not ep["tables"]:
-            check(eid in tableless, f"{eid}: endpoint không khai báo bảng và không nằm trong danh sách cho phép {sorted(tableless)}")
+            check(
+                eid in tableless,
+                f"{eid}: endpoint không khai báo bảng và không nằm trong danh sách "
+                f"cho phép {sorted(tableless)}",
+            )
         else:
             check(eid in referenced, f"{eid}: endpoint không được bảng nào trong schema tham chiếu")
 
@@ -242,7 +273,10 @@ def check_db_api() -> None:
         if info["tenant_scoped"]:
             check(name in detail, f"Thiếu mục chi tiết cho bảng '{name}'")
             if name in detail:
-                check("| tenant_id |" in detail[name], f"Bảng '{name}' tenant-scoped nhưng chi tiết không có cột tenant_id")
+                check(
+                    "| tenant_id |" in detail[name],
+                    f"Bảng '{name}' tenant-scoped nhưng chi tiết không có cột tenant_id",
+                )
 
     # enum analysis_mode khớp bảng chế độ trong kiến trúc
     db_tab = find_table(tables(DB), "Enum", "Giá trị")
@@ -251,8 +285,44 @@ def check_db_api() -> None:
             if clean(row[0]) == "analysis_mode":
                 values = {v.strip() for v in BACKTICK.findall(row[1])}
                 arch_text = ARCH.read_text(encoding="utf-8")
-                check(values <= set(re.findall(r"`(video_public|channel_owned|competitor)`", arch_text)),
-                      f"analysis_mode {sorted(values)} không xuất hiện đầy đủ trong kiến trúc")
+                check(
+                    values <= set(re.findall(r"`(video_public|channel_owned|competitor)`", arch_text)),
+                    f"analysis_mode {sorted(values)} không xuất hiện đầy đủ trong kiến trúc",
+                )
+
+
+def check_schema_matches_orm() -> None:
+    """Catalog bảng trong tài liệu phải khớp đúng metadata ORM (chống lệch khi thêm bảng)."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "APP_ENV": "test",
+        "SECRET_KEY": "docs-consistency-check-" + "a" * 32,
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json, app.models\n"
+            "from app.db.base import Base\n"
+            "print(json.dumps(sorted(Base.metadata.tables)))",
+        ],
+        cwd=ROOT / "backend",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check(result.returncode == 0, f"Không import được ORM: {result.stderr.strip()[:300]}")
+    if result.returncode != 0:
+        return
+    orm_tables = set(json.loads(result.stdout.strip().splitlines()[-1]))
+    documented = set(load_db_catalog())
+    check(
+        documented == orm_tables,
+        f"Catalog lệch ORM: thiếu trong tài liệu={sorted(orm_tables - documented)} "
+        f"thừa trong tài liệu={sorted(documented - orm_tables)}",
+    )
 
 
 # ---------------------------------------------------------------- 4. env ↔ security
@@ -266,13 +336,25 @@ def check_env() -> None:
             key = clean(row[0])
             if key:
                 documented.add(key)
-    check(env_keys == documented,
-          f"Biến môi trường lệch: env-only={sorted(env_keys - documented)} doc-only={sorted(documented - env_keys)}")
+    check(
+        env_keys == documented,
+        f"Biến môi trường lệch: env-only={sorted(env_keys - documented)} "
+        f"doc-only={sorted(documented - env_keys)}",
+    )
     check(len(env_keys) > 0, ".env.example không có biến nào")
 
-    for secret_key in ("SECRET_KEY", "GEMINI_API_KEY", "YOUTUBE_API_KEY", "OAUTH_TOKEN_ENC_KEY", "GOOGLE_OAUTH_CLIENT_SECRET"):
+    for secret_key in (
+        "SECRET_KEY",
+        "GEMINI_API_KEY",
+        "YOUTUBE_API_KEY",
+        "OAUTH_TOKEN_ENC_KEY",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+    ):
         line = re.search(rf"^{secret_key}=(.*)$", ENV.read_text(encoding="utf-8"), re.MULTILINE)
-        check(line is not None and line.group(1).strip() == "", f".env.example: {secret_key} phải để trống, không commit giá trị")
+        check(
+            line is not None and line.group(1).strip() == "",
+            f".env.example: {secret_key} phải để trống, không commit giá trị",
+        )
 
 
 # ---------------------------------------------------------------- 5. cấu trúc thư mục
@@ -291,7 +373,9 @@ def check_phases() -> None:
     plan_tab = find_table(tables(PLAN), "Phase", "Tên", "Mục tiêu")
     check(plan_tab is not None, "DEVELOPMENT_PLAN.md: không tìm thấy bảng tổng quan phase")
     plan_phases = {clean(r[0]) for r in plan_tab["rows"]} if plan_tab else set()
-    check(plan_phases == {f"P{i}" for i in range(8)}, f"Kế hoạch phải có P0..P7, đang có {sorted(plan_phases)}")
+    check(
+        plan_phases == {f"P{i}" for i in range(8)}, f"Kế hoạch phải có P0..P7, đang có {sorted(plan_phases)}"
+    )
 
     tracker = tables(TRACKER)
     task_tab = find_table(tracker, "ID", "Task", "Status")
@@ -304,12 +388,14 @@ def check_phases() -> None:
         phase_col, status_col = col(task_tab, "Phase"), col(task_tab, "Status")
         for row in task_tab["rows"]:
             tid = clean(row[id_col])
-            tasks.append({
-                "id": tid,
-                "title": clean(row[task_col]),
-                "phase": clean(row[phase_col]),
-                "status": clean(row[status_col]),
-            })
+            tasks.append(
+                {
+                    "id": tid,
+                    "title": clean(row[task_col]),
+                    "phase": clean(row[phase_col]),
+                    "status": clean(row[status_col]),
+                }
+            )
 
     ids = [t["id"] for t in tasks]
     check(len(ids) == len(set(ids)), f"Task ID trùng: {sorted({i for i in ids if ids.count(i) > 1})}")
@@ -317,7 +403,10 @@ def check_phases() -> None:
 
     for task in tasks:
         check(task["status"] in VALID_STATUS, f"{task['id']}: status không hợp lệ ({task['status']})")
-        check(task["phase"] in plan_phases, f"{task['id']}: phase {task['phase']} không có trong DEVELOPMENT_PLAN")
+        check(
+            task["phase"] in plan_phases,
+            f"{task['id']}: phase {task['phase']} không có trong DEVELOPMENT_PLAN",
+        )
         prefix = "T" + task["phase"][1:] + "-"
         check(task["id"].startswith(prefix), f"{task['id']}: tiền tố ID không khớp phase {task['phase']}")
 
@@ -339,17 +428,27 @@ def check_phases() -> None:
                 continue
             declared_total = int(re.sub(r"\D", "", row[total_col]) or 0)
             declared_done = int(re.sub(r"\D", "", row[done_col]) or 0)
-            check(declared_total == counts[phase]["total"],
-                  f"{phase}: bảng tổng hợp ghi {declared_total} task, thực tế {counts[phase]['total']}")
-            check(declared_done == counts[phase]["done"],
-                  f"{phase}: bảng tổng hợp ghi {declared_done} done, thực tế {counts[phase]['done']}")
+            check(
+                declared_total == counts[phase]["total"],
+                f"{phase}: bảng tổng hợp ghi {declared_total} task, thực tế {counts[phase]['total']}",
+            )
+            check(
+                declared_done == counts[phase]["done"],
+                f"{phase}: bảng tổng hợp ghi {declared_done} done, thực tế {counts[phase]['done']}",
+            )
 
 
 # ---------------------------------------------------------------- 7. README
 def check_readme() -> None:
     text = README.read_text(encoding="utf-8")
-    for doc in ("SYSTEM_ARCHITECTURE.md", "DATABASE_SCHEMA.md", "API_SPECIFICATION.md",
-                "SECURITY_PLAN.md", "DEVELOPMENT_PLAN.md", "TASK_TRACKER.md"):
+    for doc in (
+        "SYSTEM_ARCHITECTURE.md",
+        "DATABASE_SCHEMA.md",
+        "API_SPECIFICATION.md",
+        "SECURITY_PLAN.md",
+        "DEVELOPMENT_PLAN.md",
+        "TASK_TRACKER.md",
+    ):
         check(doc in text, f"README.md không liên kết tới {doc}")
     check("Multi-Agent YouTube Analytics" in text, "README.md phải giữ nội dung mô tả gốc của repository")
 
@@ -361,8 +460,10 @@ def check_table_shape() -> None:
         for index, tab in enumerate(tables(doc), start=1):
             width = len(tab["header"])
             for row in tab["rows"]:
-                check(len(row) == width,
-                      f"{doc.name}: bảng #{index} có dòng {len(row)} ô, header {width} ô -> {row[:2]}")
+                check(
+                    len(row) == width,
+                    f"{doc.name}: bảng #{index} có dòng {len(row)} ô, header {width} ô -> {row[:2]}",
+                )
 
 
 def check_numbers() -> None:
@@ -376,8 +477,10 @@ def check_numbers() -> None:
     declared = re.search(r"Áp dụng cho \*\*(\d+) bảng\*\* có `tenant_id`", text)
     check(declared is not None, "DATABASE_SCHEMA.md: thiếu câu khai báo số bảng áp dụng RLS")
     if declared:
-        check(int(declared.group(1)) == tenant_scoped,
-              f"RLS khai báo {declared.group(1)} bảng nhưng catalog có {tenant_scoped} bảng tenant-scoped")
+        check(
+            int(declared.group(1)) == tenant_scoped,
+            f"RLS khai báo {declared.group(1)} bảng nhưng catalog có {tenant_scoped} bảng tenant-scoped",
+        )
 
     task_tab = find_table(tables(TRACKER), "ID", "Task", "Status")
     task_count = len(task_tab["rows"]) if task_tab else 0
@@ -400,14 +503,38 @@ def check_numbers() -> None:
         match = re.search(pattern, path.read_text(encoding="utf-8"))
         check(match is not None, f"{path.name}: không nêu số bảng")
         if match:
-            check(int(match.group(1)) == len(db_catalog),
-                  f"{path.name} ghi {match.group(1)} bảng, thực tế {len(db_catalog)}")
+            check(
+                int(match.group(1)) == len(db_catalog),
+                f"{path.name} ghi {match.group(1)} bảng, thực tế {len(db_catalog)}",
+            )
 
 
 ENV_PREFIXES = (
-    "APP_", "SECRET_", "ACCESS_", "REFRESH_", "CORS_", "LOG_", "DATABASE_", "DB_",
-    "GOOGLE_", "YOUTUBE_", "AI_", "GEMINI_", "OAUTH_", "FEATURE_", "RATE_", "JOB_",
-    "REDIS_", "RLS_", "STORAGE_", "MAX_", "FFMPEG_", "FFPROBE_", "VIDEO_", "VITE_", "TRUSTED_",
+    "APP_",
+    "SECRET_",
+    "ACCESS_",
+    "REFRESH_",
+    "CORS_",
+    "LOG_",
+    "DATABASE_",
+    "DB_",
+    "GOOGLE_",
+    "YOUTUBE_",
+    "AI_",
+    "GEMINI_",
+    "OAUTH_",
+    "FEATURE_",
+    "RATE_",
+    "JOB_",
+    "REDIS_",
+    "RLS_",
+    "STORAGE_",
+    "MAX_",
+    "FFMPEG_",
+    "FFPROBE_",
+    "VIDEO_",
+    "VITE_",
+    "TRUSTED_",
 )
 
 
@@ -429,9 +556,14 @@ def check_cross_references() -> None:
             if "*" in token or token in error_codes:
                 continue
             if token.startswith(ENV_PREFIXES) and token.isupper() and "_" in token:
-                check(token in env_keys, f"{doc.name}: nhắc biến môi trường không tồn tại trong .env.example: {token}")
+                check(
+                    token in env_keys,
+                    f"{doc.name}: nhắc biến môi trường không tồn tại trong .env.example: {token}",
+                )
         for eid in set(EP_ID.findall(text)):
-            check(eid in endpoints, f"{doc.name}: nhắc endpoint không tồn tại trong API_SPECIFICATION.md: {eid}")
+            check(
+                eid in endpoints, f"{doc.name}: nhắc endpoint không tồn tại trong API_SPECIFICATION.md: {eid}"
+            )
 
 
 def check_no_secrets() -> None:
@@ -444,7 +576,10 @@ def check_no_secrets() -> None:
     for path in ROOT.rglob("*"):
         if not path.is_file() or any(part in skip_dirs for part in path.parts):
             continue
-        if path.suffix not in {".md", ".py", ".ts", ".tsx", ".json", ".yml", ".yaml", ".example", ".txt"} and path.name != ".env.example":
+        if (
+            path.suffix not in {".md", ".py", ".ts", ".tsx", ".json", ".yml", ".yaml", ".example", ".txt"}
+            and path.name != ".env.example"
+        ):
             continue
         try:
             content = path.read_text(encoding="utf-8")
@@ -461,6 +596,7 @@ def main() -> int:
         return 1
     check_agents()
     check_db_api()
+    check_schema_matches_orm()
     check_env()
     check_structure()
     check_phases()

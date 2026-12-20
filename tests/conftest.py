@@ -12,6 +12,9 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from role_password_guard import restore_role_passwords, snapshot_role_passwords  # noqa: E402
 
 TEST_DB = os.environ.get("TEST_DB_NAME", "byvia_test")
 DB_HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1")
@@ -50,6 +53,9 @@ os.environ["STORAGE_LOCAL_DIR"] = "/tmp/byvia-test-storage"
 os.environ["STORAGE_BACKEND"] = "local"
 os.environ["EMAIL_BACKEND"] = "console"
 os.environ["LOG_LEVEL"] = "WARNING"
+# Test chạy provider mock tất định (không gọi mạng, không cần GEMINI_API_KEY).
+os.environ["AI_PROVIDER"] = "mock"
+os.environ["YOUTUBE_API_KEY"] = ""
 # Ứng dụng dùng limiter in-process khi test (state Redis dùng chung sẽ gây 429 chéo giữa test);
 # test Redis riêng đọc TEST_REDIS_URL.
 TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "")
@@ -57,6 +63,10 @@ os.environ["REDIS_URL"] = ""
 
 TABLES = (
     "agent_artifacts",
+    "alert_deliveries",
+    "backup_runs",
+    "ops_flags",
+    "restore_drills",
     "agent_runs",
     "analyses",
     "audit_logs",
@@ -106,14 +116,18 @@ async def _truncate_all() -> None:
 @pytest.fixture(scope="session", autouse=True)
 def prepare_database():
     asyncio.run(_recreate_database())
+    passwords_before = asyncio.run(snapshot_role_passwords(ADMIN_DSN))
     from alembic import command
     from alembic.config import Config
 
     config = Config(str(BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     config.set_main_option("prepend_sys_path", str(BACKEND))
-    command.upgrade(config, "head")
-    yield
+    try:
+        command.upgrade(config, "head")
+        yield
+    finally:
+        asyncio.run(restore_role_passwords(ADMIN_DSN, passwords_before))
 
 
 @pytest.fixture(autouse=True)

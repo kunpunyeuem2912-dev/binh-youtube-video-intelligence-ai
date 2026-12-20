@@ -1,0 +1,154 @@
+# Luật cảnh báo dựa trên chính số liệu `/metrics` của BYVIA.
+# Ngưỡng đặt theo mặc định dev; production nên nới/ siết theo SLA thật.
+groups:
+  - name: byvia-availability
+    rules:
+      - alert: ByviaApiDown
+        expr: up{job="byvia-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API BYVIA không scrape được"
+          description: "Prometheus không gọi được /metrics trong 1 phút. Kiểm tra container `api` và log."
+
+      - alert: ByviaDatabaseDown
+        expr: byvia_db_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database không trả lời SELECT 1"
+          description: "Kiểm tra container `db`, dung lượng đĩa, `pg_stat_activity`."
+
+      - alert: ByviaStorageDown
+        expr: byvia_storage_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Object storage không dùng được"
+          description: "Mọi analysis sẽ không ghi được báo cáo. Kiểm tra bucket/quyền/endpoint."
+
+      - alert: ByviaMetricsCannotReadDatabase
+        expr: byvia_metrics_db_error == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Không đọc được số liệu vận hành từ database"
+          description: "Các series backup/drill bị thiếu ở lần scrape này; xem log `metrics.db_collect_failed`."
+
+  - name: byvia-backup
+    rules:
+      - alert: ByviaBackupStale
+        expr: byvia_backup_stale == 1
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup quá cũ hoặc chưa có bản nào"
+          description: "Tuổi backup vượt BACKUP_MAX_AGE_HOURS. Kiểm tra scheduler và chạy tay `python -m app.backup_worker --once`."
+
+      - alert: ByviaBackupFailures
+        expr: increase(byvia_backup_runs_total{status="failed"}[1h]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Có lượt backup thất bại trong 1 giờ"
+          description: "Xem `backup_runs.error` và log `backup.failed`; cảnh báo email/webhook đã được gửi."
+
+      - alert: ByviaBackupSlow
+        expr: byvia_backup_last_run_duration_seconds > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Lượt backup gần nhất chạy quá 30 phút"
+          description: "Kiểm tra dung lượng dữ liệu và băng thông tới đích ngoài."
+
+  - name: byvia-restore-drill
+    rules:
+      - alert: ByviaRestoreDrillOverdue
+        # Dùng gauge do app tính từ drill THÀNH CÔNG gần nhất theo RESTORE_DRILL_MAX_AGE_HOURS,
+        # không hard-code ngưỡng ở đây để Prometheus và cảnh báo email/webhook cùng một nguồn.
+        expr: byvia_restore_drill_stale == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Chưa diễn tập restore thành công trong ngưỡng (hoặc chưa từng chạy)"
+          description: "Vượt RESTORE_DRILL_MAX_AGE_HOURS. Kiểm tra scheduler drill rồi chạy `python -m app.restore_drill_worker --once`."
+
+      - alert: ByviaRestoreDrillFailed
+        expr: increase(byvia_restore_drills_total{status="failed"}[24h]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Diễn tập restore thất bại trong 24 giờ"
+          description: "Bản backup có thể hỏng. Kiểm tra `restore_drills.error` và chạy `restore_storage.py --verify-only`."
+
+  - name: byvia-api
+    rules:
+      - alert: ByviaApiHighErrorRate
+        expr: |
+          sum(rate(byvia_http_requests_total{status=~"5.."}[5m]))
+            /
+          clamp_min(sum(rate(byvia_http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tỉ lệ lỗi 5xx trên 5% trong 10 phút"
+          description: "Xem log `http.request` theo `status` và `route`."
+
+      - alert: ByviaApiSlowP95
+        expr: histogram_quantile(0.95, sum by (le) (rate(byvia_http_request_duration_seconds_bucket[5m]))) > 1.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 độ trễ API trên 1.5 giây"
+          description: "Kiểm tra DB (byvia_db_probe_duration_seconds), storage và AI gateway."
+
+      - alert: ByviaApiInFlightSaturation
+        expr: byvia_http_in_flight > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Số request đang xử lý đồng thời trên 50"
+          description: "Nguy cơ nghẽn worker/uvicorn; xem tải và thời gian xử lý."
+
+      - alert: ByviaHttpMetricsDisabled
+        expr: byvia_http_metrics_enabled == 0
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "Series HTTP đang tắt (METRICS_HTTP_SERIES=false)"
+          description: >-
+            Cố ý khi chạy nhiều worker (xem docs/adr/0001-prometheus-multiprocess.md).
+            Nếu không cố ý, bật lại để có số liệu tỉ lệ lỗi và độ trễ.
+
+      - alert: ByviaMetricsCardinalityOverflow
+        expr: increase(byvia_http_metrics_overflow_series[1h]) > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "Số series HTTP chạm trần, đã gộp vào route=__other__"
+          description: "Kiểm tra route mới phát sinh; nâng MAX_SERIES nếu thật sự cần."
+
+  - name: byvia-alerting
+    rules:
+      - alert: ByviaAlertDeliveryFailures
+        expr: increase(byvia_alert_failures_total[1h]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gửi cảnh báo của ứng dụng thất bại"
+          description: "Email/webhook/Slack không nhận được. Kiểm tra cấu hình SMTP/webhook — cảnh báo là kênh duy nhất tới người trực."

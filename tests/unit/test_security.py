@@ -83,9 +83,9 @@ def test_aes_gcm_roundtrip_and_aad_binding():
     settings = get_settings()
     blob = encrypt_secret("refresh-token-gốc", aad="tenant:user:google", settings=settings)
     assert decrypt_secret(blob, aad="tenant:user:google", settings=settings) == "refresh-token-gốc"
-    from cryptography.exceptions import InvalidTag
 
-    with pytest.raises(InvalidTag):
+    # Sai AAD (tenant khác) phải hỏng: không khoá nào trong keyring giải mã được.
+    with pytest.raises(ValueError, match="không giải mã được"):
         decrypt_secret(blob, aad="tenant:khác:google", settings=settings)
 
 

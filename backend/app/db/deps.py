@@ -121,5 +121,19 @@ async def get_tenant_db(
         yield session
 
 
+async def get_platform_admin(
+    principal: Annotated[Principal, Depends(get_principal)],
+    db: Annotated[AsyncSession, Depends(get_tenant_db)],
+) -> Principal:
+    """Chỉ platform admin (cờ trên user) được xem/điều khiển vận hành nền tảng."""
+    user = await db.get(User, principal.user_id)
+    if user is None or not user.is_platform_admin:
+        raise ForbiddenError(
+            "Chỉ quản trị nền tảng được thực hiện thao tác này.", code="PLATFORM_ADMIN_REQUIRED"
+        )
+    return principal
+
+
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+PlatformAdmin = Annotated[Principal, Depends(get_platform_admin)]
 TenantDb = Annotated[AsyncSession, Depends(get_tenant_db)]

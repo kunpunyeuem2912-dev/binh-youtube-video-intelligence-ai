@@ -52,6 +52,10 @@ x-app-env: &app-env
   STORAGE_S3_BUCKET: "${STORAGE_S3_BUCKET:-}"
   STORAGE_S3_REGION: "${STORAGE_S3_REGION:-}"
   STORAGE_S3_ENDPOINT: "${STORAGE_S3_ENDPOINT:-}"
+  STORAGE_S3_ACCESS_KEY: "${STORAGE_S3_ACCESS_KEY:-}"
+  STORAGE_S3_SECRET_KEY: "${STORAGE_S3_SECRET_KEY:-}"
+  STORAGE_S3_SSE: "${STORAGE_S3_SSE:-AES256}"
+  STORAGE_S3_TIMEOUT_SECONDS: "${STORAGE_S3_TIMEOUT_SECONDS:-10}"
   MAX_UPLOAD_MB: "${MAX_UPLOAD_MB:-25}"
   EMAIL_BACKEND: "${EMAIL_BACKEND:-console}"
   EMAIL_FROM: "${EMAIL_FROM:-no-reply@localhost}"
@@ -60,6 +64,18 @@ x-app-env: &app-env
   VIDEO_ENGINE_MAX_SECONDS: "${VIDEO_ENGINE_MAX_SECONDS:-7200}"
 
 services:
+  # S3 thật cho dev/kiểm thử: `docker compose --profile s3 up -d s3mock`
+  # rồi đặt STORAGE_BACKEND=s3, STORAGE_S3_ENDPOINT=http://s3mock:9090
+  s3mock:
+    image: adobe/s3mock:latest
+    profiles: ["s3"]
+    restart: unless-stopped
+    environment:
+      initialBuckets: "${STORAGE_S3_BUCKET:-byvia-dev}"
+      COM_ADOBE_TESTING_S3MOCK_STORE_VALID_KMS_KEYS: "byvia-dev-key"
+    ports:
+      - "127.0.0.1:9090:9090"
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -103,8 +119,15 @@ services:
       AUTH_DATABASE_URL: "postgresql+asyncpg://app_auth:${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       # Cố ý rỗng: API không được có credential migration
       MIGRATION_DATABASE_URL: ""
+      # API đọc tuổi backup/drill cho /ops và metric *_stale (không cần credential S3)
+      BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-30}"
+      RESTORE_DRILL_MAX_AGE_HOURS: "${RESTORE_DRILL_MAX_AGE_HOURS:-240}"
+      RESTORE_DRILL_INTERVAL_HOURS: "${RESTORE_DRILL_INTERVAL_HOURS:-168}"
     ports:
       - "8000:8000"
+    volumes:
+      # Báo cáo do worker ghi phải đọc được từ API: dùng chung volume.
+      - storage:/app/var/storage
     depends_on:
       db:
         condition: service_healthy
@@ -120,6 +143,8 @@ services:
       DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       MIGRATION_DATABASE_URL: ""
+    volumes:
+      - storage:/app/var/storage
     # Worker không mở HTTP nên không dùng healthcheck của image (kiểm tra cổng 8000)
     healthcheck:
       test: ["CMD", "python", "-c", "import sys;sys.exit(0 if b'app.worker' in open('/proc/1/cmdline','rb').read() else 1)"]
@@ -133,5 +158,204 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Backup định kỳ ra đích ngoài: `docker compose --profile backup up -d backup`
+  # Đặt BACKUP_ENABLED=true, BACKUP_DESTINATION=file:///backup hoặc s3://bucket/prefix.
+  backup:
+    build: ./backend
+    profiles: ["backup"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.backup_worker"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      MIGRATION_DATABASE_URL: ""
+      BACKUP_WORK_DIR: "/app/var/backups"
+      # Compose không dùng env_file (xem đầu file) nên phải chuyển từng biến vào container,
+      # nếu không backup_worker luôn thấy BACKUP_DESTINATION rỗng và fail mỗi lượt.
+      BACKUP_ENABLED: "${BACKUP_ENABLED:-false}"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_DESTINATION: "${BACKUP_DESTINATION:-}"
+      BACKUP_RETENTION_DAYS: "${BACKUP_RETENTION_DAYS:-14}"
+      BACKUP_ALERT_EMAIL: "${BACKUP_ALERT_EMAIL:-}"
+      BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-30}"
+      BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      BACKUP_S3_ACCESS_KEY: "${BACKUP_S3_ACCESS_KEY:-}"
+      BACKUP_S3_SECRET_KEY: "${BACKUP_S3_SECRET_KEY:-}"
+      BACKUP_S3_SSE: "${BACKUP_S3_SSE:-AES256}"
+    volumes:
+      # Đọc đúng dữ liệu worker đã ghi (cùng volume) và ghi bản tạm trước khi đẩy đi
+      - storage:/app/var/storage
+      - backups:/app/var/backups
+      # Đích ngoài dạng thư mục (NFS, ổ gắn ngoài): mount vào /backup rồi đặt
+      # BACKUP_DESTINATION=file:///backup trong .env
+      - ./backups-offsite:/backup
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # Diễn tập restore tự động (DEV/staging). Chỉ chạy khi bật profile `drill`:
+  #   docker compose --profile backup --profile drill up -d restore-drill
+  restore-drill:
+    build: ./backend
+    profiles: ["drill"]
+    restart: unless-stopped
+    command: ["python", "-m", "app.restore_drill_worker"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: "postgresql+asyncpg://app_rw:${APP_DB_PASSWORD:-app_rw_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
+      MIGRATION_DATABASE_URL: ""
+      RESTORE_DRILL_ENABLED: "true"
+      RESTORE_DRILL_WORK_DIR: "/app/var/restore-drills"
+      RESTORE_DRILL_INTERVAL_HOURS: "${RESTORE_DRILL_INTERVAL_HOURS:-168}"
+      RESTORE_DRILL_KEEP_DIRS: "${RESTORE_DRILL_KEEP_DIRS:-1}"
+      RESTORE_DRILL_ALLOW_PRODUCTION: "${RESTORE_DRILL_ALLOW_PRODUCTION:-false}"
+      RESTORE_DRILL_MAX_AGE_HOURS: "${RESTORE_DRILL_MAX_AGE_HOURS:-240}"
+      # Drill đọc lại đúng đích backup đã cấu hình (rỗng ⇒ drill fail, không im lặng bỏ qua)
+      BACKUP_DESTINATION: "${BACKUP_DESTINATION:-}"
+      BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      BACKUP_S3_ACCESS_KEY: "${BACKUP_S3_ACCESS_KEY:-}"
+      BACKUP_S3_SECRET_KEY: "${BACKUP_S3_SECRET_KEY:-}"
+      BACKUP_S3_SSE: "${BACKUP_S3_SSE:-AES256}"
+    volumes:
+      - restore-drills:/app/var/restore-drills
+      - ./backups-offsite:/backup
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # ---------------------------------------------------------------------------
+  # Observability (Phase 7, profile `obs`): Prometheus + Alertmanager + Grafana OSS.
+  #   docker compose --profile obs up -d
+  #   Prometheus  http://127.0.0.1:9091   (chỉ bind loopback; 9090 đã dùng cho s3mock)
+  #   Alertmanager http://127.0.0.1:9093
+  #   Grafana     http://127.0.0.1:3001  (admin / ${GRAFANA_ADMIN_PASSWORD:-admin})
+  # Không có dịch vụ trả phí; dữ liệu nằm trong volume `prometheus-data`/`grafana-data`.
+  # ---------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["obs"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/${PROMETHEUS_CONFIG_FILE:-prometheus.yml}
+      # web.yml = không xác thực (chỉ dùng khi bind 127.0.0.1). Staging/production:
+      # python3 tools/render_prometheus_config.py -> web.generated.yml (basic auth + TLS)
+      - --web.config.file=/etc/prometheus/${PROMETHEUS_WEB_CONFIG_FILE:-web.yml}
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      # Trần dung lượng: dừng xoá theo thời gian nếu đĩa tới hạn (tránh đầy đĩa máy chủ)
+      - --storage.tsdb.retention.size=2GB
+      - --web.enable-lifecycle
+      # Cần cho snapshot TSDB trước khi backup (tools/backup_observability.py)
+      - --web.enable-admin-api
+    # Cho phép user `nobody` trong container đọc file cấu hình 0640 do renderer sinh ra
+    group_add:
+      - "${OBS_GID:-1000}"
+    volumes:
+      - ./infra/observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      - api
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    profiles: ["obs"]
+    restart: unless-stopped
+    # Ưu tiên file sinh từ .env (tools/render_alertmanager_config.py) để không commit credential.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        cfg=/etc/alertmanager/alertmanager.generated.yml
+        [ -f "$$cfg" ] || cfg=/etc/alertmanager/alertmanager.yml
+        echo "alertmanager dùng cấu hình: $$cfg"
+        exec /bin/alertmanager --config.file=$$cfg --storage.path=/alertmanager
+    # Chạy bằng UID của người tạo file cấu hình để đọc được file 0600 (image mặc định là nobody).
+    user: "${OBS_UID:-1000}:${OBS_GID:-1000}"
+    volumes:
+      - ./infra/observability/alertmanager:/etc/alertmanager:ro
+      - ./infra/observability/data/alertmanager:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+
+  # Backup dữ liệu giám sát (TSDB snapshot + dữ liệu Alertmanager) theo lịch.
+  # Chạy: docker compose --profile obs --profile obs-backup up -d
+  obs-backup:
+    image: python:3.12-alpine
+    profiles: ["obs-backup"]
+    restart: unless-stopped
+    entrypoint:
+      - python
+      - /tools/backup_observability.py
+      - --loop
+      - "${OBS_BACKUP_INTERVAL:-86400}"
+    environment:
+      PROMETHEUS_URL: "${PROMETHEUS_BACKUP_URL:-http://prometheus:9090}"
+      PROMETHEUS_BASIC_AUTH_USER: "${PROMETHEUS_BASIC_AUTH_USER:-}"
+      PROMETHEUS_BASIC_AUTH_PASSWORD: "${PROMETHEUS_BASIC_AUTH_PASSWORD:-}"
+      PROMETHEUS_TLS_SKIP_VERIFY: "${PROMETHEUS_TLS_SKIP_VERIFY:-false}"
+      OBS_BACKUP_KEEP: "${OBS_BACKUP_KEEP:-7}"
+    volumes:
+      - ./tools:/tools:ro
+      - prometheus-data:/data/prometheus
+      - ./infra/observability/data/alertmanager:/data/alertmanager:ro
+      - obs-backups:/backups
+    depends_on:
+      - prometheus
+      - alertmanager
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    profiles: ["obs"]
+    restart: unless-stopped
+    environment:
+      # Mật khẩu chỉ dùng cho dev; production đặt GRAFANA_ADMIN_PASSWORD trong .env.
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:-http://localhost:3001}"
+      # Email cảnh báo của Grafana dùng lại cấu hình SMTP của ứng dụng (nếu có)
+      GF_SMTP_ENABLED: "${GRAFANA_SMTP_ENABLED:-false}"
+      GF_SMTP_HOST: "${SMTP_HOST:-}:${SMTP_PORT:-587}"
+      GF_SMTP_USER: "${SMTP_USER:-}"
+      GF_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      # Grafana từ chối địa chỉ không có domain đầy đủ (vd `no-reply@localhost`), nên tách biến riêng.
+      GF_SMTP_FROM_ADDRESS: "${GRAFANA_SMTP_FROM:-byvia-alerts@example.com}"
+      GF_SMTP_FROM_NAME: "BYVIA"
+      GF_SMTP_SKIP_VERIFY: "${GRAFANA_SMTP_SKIP_VERIFY:-false}"
+      # Datasource Prometheus có xác thực/TLS (provisioning đọc các biến này)
+      PROMETHEUS_BASIC_AUTH_ENABLED: "${PROMETHEUS_BASIC_AUTH_ENABLED:-false}"
+      PROMETHEUS_BASIC_AUTH_USER: "${PROMETHEUS_BASIC_AUTH_USER:-}"
+      PROMETHEUS_BASIC_AUTH_PASSWORD: "${PROMETHEUS_BASIC_AUTH_PASSWORD:-}"
+      PROMETHEUS_TLS_SKIP_VERIFY: "${PROMETHEUS_TLS_SKIP_VERIFY:-false}"
+      PROMETHEUS_DATASOURCE_URL: "${PROMETHEUS_DATASOURCE_URL:-http://prometheus:9090}"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      - prometheus
+
 volumes:
   pgdata:
+  storage:
+  backups:
+  restore-drills:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  obs-backups:

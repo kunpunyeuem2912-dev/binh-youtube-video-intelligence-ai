@@ -1,0 +1,30 @@
+# Alertmanager: gom nhóm cảnh báo Prometheus và gửi đi.
+# Mặc định dùng receiver rỗng (`null`) để stack chạy được mà không cần credential.
+# Muốn nhận thông báo thật, thay receiver bên dưới bằng email/webhook của bạn:
+#
+#   receivers:
+#     - name: default
+#       webhook_configs:
+#         - url: https://hooks.example.com/byvia-alerts   # bí mật để trong .env, không commit
+#
+# Ứng dụng đã có cảnh báo riêng (email/webhook/Slack) cho backup/storage/restore;
+# Alertmanager bổ sung tầng cảnh báo hạ tầng dựa trên metrics Prometheus.
+route:
+  receiver: default
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: default
+      repeat_interval: 1h
+
+receivers:
+  - name: default
+
+inhibit_rules:
+  # API chết thì đừng bắn thêm cảnh báo phụ thuộc vào nó
+  - source_matchers: [alertname="ByviaApiDown"]
+    target_matchers: [severity=~"warning|info"]
+    equal: []

@@ -26,7 +26,8 @@ async def _tenant_of(client, email: str) -> tuple[uuid.UUID, uuid.UUID]:
 
 
 async def test_worker_processes_job_and_marks_succeeded(client):
-    from app.worker import register_handler, run_once
+    from app.jobs.registry import register_handler
+    from app.worker import run_once
 
     tenant_id, user_id = await _tenant_of(client, "job@example.com")
 
@@ -86,3 +87,30 @@ async def test_job_not_claimed_before_run_after(client):
         assert claimed is None
         stored = await db.get(BackgroundJob, job_id)
         assert stored.status == "queued"
+
+
+async def test_handler_exception_keeps_worker_alive_and_job_retryable(client) -> None:
+    """Handler lỗi: job ghi lỗi và chờ thử lại, worker không ném lỗi ra ngoài."""
+    from app.jobs.registry import register_handler
+    from app.worker import run_once
+
+    tenant_id, user_id = await _tenant_of(client, "boom@example.com")
+
+    async with session_scope(tenant_id=tenant_id, user_id=user_id) as db:
+        job = await jobs_service.enqueue(db, tenant_id=tenant_id, kind="test.boom", payload={})
+        job_id = job.id
+
+    async def boom(db, job: BackgroundJob) -> None:
+        raise RuntimeError("handler hỏng")
+
+    register_handler("test.boom", boom)
+    processed = await run_once("test-worker")
+    assert processed >= 1
+
+    async with session_scope(tenant_id=tenant_id, user_id=user_id) as db:
+        stored = await db.get(BackgroundJob, job_id)
+        assert stored is not None
+        assert stored.status == "queued"
+        assert stored.attempts == 1
+        assert stored.last_error is not None
+        assert "handler hỏng" in stored.last_error

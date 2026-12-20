@@ -11,14 +11,15 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt ./
-RUN pip install -r requirements.txt
+COPY requirements.txt requirements.lock ./
+RUN pip install -r requirements.lock
 
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
 
 RUN useradd --uid 10001 --create-home appuser \
+    && mkdir -p /app/var/storage /app/var/backups /app/var/restore-drills \
     && chown -R appuser:appuser /app
 USER appuser
 

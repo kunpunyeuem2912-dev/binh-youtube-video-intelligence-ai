@@ -105,10 +105,11 @@ python3 tools/check_docs_consistency.py
     cần superuser thì dùng `MIGRATION_DATABASE_URL` qua `create_async_engine` riêng, đừng đổi `DATABASE_URL`.
 27. Test cách ly phải **có dữ liệu thật** trong bảng được assert. `test_app_migrator_is_still_subject_to_rls` từng xanh giả vì
     assert `channels == 0` trên bảng rỗng (xem `SECURITY_PLAN.md` §17 F-3).
-28. Role `app_*` là **cấp cluster**: chạy `pytest` sẽ đặt lại mật khẩu role theo `APP_*_DB_PASSWORD` của conftest
-    (mặc định `*_dev_password`), làm container `api`/`worker` đang chạy mất kết nối nếu `.env` dùng mật khẩu khác.
-    Cách tránh: export `TEST_APP_DB_PASSWORD`/`TEST_AUTH_DB_PASSWORD`/`TEST_WORKER_DB_PASSWORD`/`TEST_MIGRATOR_DB_PASSWORD`
-    trùng `.env`, hoặc chạy `tools/align_db_role_passwords.sh` (đọc `.env`, `ALTER ROLE` lại, restart api/worker).
+28. Role `app_*` là **cấp cluster** và migration ghi `ALTER ROLE ... PASSWORD`. Từ Phase 7, `tests/role_password_guard.py`
+    chụp `pg_authid.rolpassword` trước khi migrate và trả lại nguyên verifier sau khi chạy xong (kể cả khi test fail),
+    nên `pytest` **không còn** làm `api`/`worker` mất kết nối. Nếu vẫn gặp `password authentication failed` (ví dụ do
+    chạy `alembic upgrade` tay hoặc công cụ khác đổi mật khẩu), khôi phục bằng
+    `tools/align_db_role_passwords.sh` hoặc `tools/repair_dev_credentials.py` rồi restart `api`/`worker`.
 29. Hàm policy gọi không schema-qualified vẫn an toàn (PostgreSQL lưu policy theo OID), nhưng role ứng dụng **không** được có
     `CREATE` trên `public`/database — đó là hàng rào thật chống shadowing (`0005` + test).
 30. **Danh tính RLS phải có chữ ký** (`0006`): `set_rls_context()`/`apply_rls()` tự ký `app.identity_sig` bằng
@@ -128,8 +129,9 @@ python3 tools/check_docs_consistency.py
     `INSERT … RETURNING` tenant trước khi membership tồn tại. Siết policy này theo membership sẽ làm đỏ toàn bộ luồng
     đăng ký (`new row violates row-level security policy for table "tenants"`). Đã thử và revert; xem R-3 ở
     `SECURITY_PLAN.md` §18.3.
-37. **Sau khi chạy `pytest`, mật khẩu role bị đặt lại** (`TEST_*_DB_PASSWORD`) → `api`/`worker` của stack dev chết với
-    `password authentication failed`. Chạy `sudo bash tools/align_db_role_passwords.sh` rồi `docker compose restart api worker`.
+37. **R-7 đã được xử lý tận gốc** bằng snapshot/restore verifier trong `tests/conftest.py` + `tests/role_password_guard.py`.
+    Test `tests/integration/test_role_password_restore.py` khoá hành vi này. Đừng bỏ guard để "chạy nhanh" — mất guard là
+    stack dev chết sau mỗi lần chạy test. Nếu cần khôi phục thủ công: `tools/align_db_role_passwords.sh` rồi restart.
 38. **`tenants_self_select/update` đòi membership từ `0007`** với hai ngoại lệ có kiểm soát: tenant rỗng
     (`app_tenant_has_no_members`) cho luồng đăng ký và lời mời đang chờ (`app_invitation_allows_membership`).
     Thêm luồng mới đọc tenant trước khi membership tồn tại → phải mở rộng policy **và** thêm test, nếu không
@@ -188,8 +190,120 @@ docker compose up -d --build
 
 Phân bổ: Phase 3 = 4 agent đầu (trừ retention/analytics/competitor/thumbnail/cta/strategist), Phase 5 = `thumbnail_expert`, `cta_engagement`, `content_strategist`, Phase 6 = `retention_analyst`, `analytics_detective`, `competitor_intelligence`.
 
+## 8b. Storage, khoá phụ thuộc và backup (Phase 5)
+
+- `StorageBackend` có 2 adapter thật: `LocalStorageBackend`, `S3StorageBackend` (boto3, SSE `AES256`, retry 3).
+  Object luôn nằm dưới `tenants/<tenant_id>/`; `_check_key` từ chối key ngoài tiền tố này.
+- `exists()` chỉ trả `False` khi S3 trả 404. Lỗi quyền/mạng phải ném `StorageError` → API `503 STORAGE_UNAVAILABLE`,
+  không được giả làm "chưa có báo cáo" (`404`).
+- Backup/restore: `app/services/storage_backup.py` + `tools/backup_storage.py`, `tools/restore_storage.py`.
+  Backup 0 object mặc định là **lỗi** (exit 2) vì đó thường là trỏ nhầm `STORAGE_LOCAL_DIR`.
+- Docker: volume `byvia_storage` mount `/app/var/storage` cho **cả** api và worker (báo cáo worker ghi phải đọc được từ API).
+  Backup volume từ host: `sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data python3 tools/backup_storage.py --dest ...`.
+- Phụ thuộc: `backend/requirements*.lock` là nguồn cài đặt (Dockerfile + CI). Regenerate **phải có `--no-header`**,
+  nếu không header chứa chính lệnh compile làm `diff` trong CI luôn lệch:
+  `uv pip compile backend/requirements.txt --python-version 3.12 --no-header --upgrade --exclude-newer 2026-12-15 -o backend/requirements.lock`
+  (và bản `-dev`). `--upgrade --exclude-newer` là bắt buộc: thiếu `--upgrade` thì uv giữ pin cũ trong file,
+  thiếu `--exclude-newer` thì CI đỏ mỗi khi PyPI ra bản vá mới.
+- S3 thật khi test: `docker compose --profile s3 up -d s3mock` rồi đặt `TEST_S3_ENDPOINT=http://127.0.0.1:9090`.
+  CI chạy sẵn service này nên test S3 không bị skip.
+- Chạy `pytest` xong thì role DB bị đặt lại mật khẩu test: phải chạy `sudo .venv/bin/python tools/repair_dev_credentials.py`
+  rồi `docker compose restart api worker` trước khi kiểm tra stack.
+
+## 8c. Backup tự động, cảnh báo và readiness (Phase 5 — vòng 7)
+
+- `python -m app.backup_worker` (thường trực, `BACKUP_INTERVAL_HOURS`) hoặc `--once` (cron ngoài).
+  `BACKUP_ENABLED=false` → log `backup.disabled` và **chờ**, không thoát (tránh restart loop của compose).
+- Đích ngoài: `BACKUP_DESTINATION=file:///backup` hoặc `s3://bucket/prefix` (credential riêng `BACKUP_S3_*`, SSE `BACKUP_S3_SSE`).
+  Retention `BACKUP_RETENTION_DAYS`; advisory lock Postgres `BACKUP_LOCK_ID` chống chạy chồng.
+- Bind mount `./backups-offsite` phải `chown 10001:10001` vì container chạy uid 10001; image đã tạo `/app/var/backups`
+  thuộc `appuser` để named volume mới không bị root sở hữu.
+- Cảnh báo lỗi: `BACKUP_ALERT_EMAIL` + `EMAIL_BACKEND=smtp` (`SMTP_*`, `SMTP_SECURITY=starttls|ssl`; `none` bị chặn ở production).
+- `GET /health/ready` trả `storage` + `storage_detail`, probe thật (`head_bucket`/ghi thử), cache `STORAGE_HEALTH_CACHE_SECONDS`.
+  `NoSuchBucket` → "chưa tồn tại"; AccessDenied → "không có quyền".
+- **Bẫy đã gặp**: `fileConfig` của Alembic mặc định `disable_existing_loggers=True` → chạy migration trong cùng process
+  (pytest, service `migrate`) làm câm mọi logger `app.*`. `backend/migrations/env.py` đã đặt `disable_existing_loggers=False`;
+  đừng bỏ khi sửa env.py. Test hồi quy: `test_migrations_do_not_disable_app_loggers`.
+- Test mới: `tests/integration/test_backup_scheduler.py`, `test_storage_readiness.py`, `test_smtp_email.py`
+  (SMTP server thật trong thread, parse MIME bằng `message_from_bytes`). Log capture phải gắn handler trực tiếp vào
+  logger `app.*` (`capture_logs`) vì `configure_logging` thay handler root nên `caplog` không bắt được.
+
 ## 9. Việc cần làm tiếp
 
 Xem `TASK_TRACKER.md` §7. Phase 1 đã xong; việc kế tiếp là chờ xác nhận sang **Phase 2** (integrations YouTube Data API,
 Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật mypy trong CI; rate limit đã có Redis
 (`REDIS_URL`), chỉ cần đặt biến khi chạy nhiều instance.
+
+## 9. Vận hành & diễn tập (Phase 5 vòng 8)
+
+- `tools/ops_drill.py`: 20 hạng mục PASS/FAIL trên stack thật, ghi `ops-drill-report.json` (đã gitignore).
+  Chạy: `sudo .venv/bin/python tools/ops_drill.py [--only BK|SEC|RDY|FR]`. Script tự đồng bộ credential
+  dev và chờ readiness trước khi kiểm tra.
+- Bài học khi viết script gọi Docker: `docker compose run` trong script **phải** có `-T` (nếu không sẽ
+  treo chờ TTY) và nên thêm `--no-deps`; muốn container phụ có đủ env thì dùng `docker compose run -d`
+  thay `docker run`; container → SMTP trên host phải dùng gateway của network
+  (`docker network inspect byvia_default -f '{{(index .IPAM.Config 0).Gateway}}'`) vì `compose run`
+  không nhận `--add-host`.
+- Readiness không được để exception DB thoát ra ngoài: phải bắt và trả `503 database=error`
+  (+`database_detail`), nếu không LB coi là lỗi ứng dụng.
+- Khoá OAuth: `OAUTH_TOKEN_ENC_KEYS` (JSON map) + `oauth_connections.token_key_id`. Khi xoay, thêm khoá
+  mới và đổi `OAUTH_TOKEN_ENC_KEY_ID`, **giữ** khoá cũ trong map đến khi không còn bản ghi tham chiếu.
+- Workflow YAML hỏng không báo lỗi rõ: GitHub tạo run nhưng **0 job**, kết luận `failure`. Kiểm tra
+  `GET /actions/runs/<id>/jobs` (total_count = 0 là dấu hiệu) và chạy `tests/unit/test_ci_workflow.py`.
+- Bước `Verify lock files are in sync` phải tất định: `LOCK_CUTOFF` + `--exclude-newer` + `--upgrade`
+  + `uv==0.14.0`, nếu không PyPI ra bản vá là CI đỏ dù không ai sửa code.
+- Sau khi chạy `pytest`, mật khẩu role DB dev bị đặt lại → chạy
+  `sudo .venv/bin/python tools/repair_dev_credentials.py` rồi restart api/worker.
+
+## 10. Vận hành & hardening trước Phase 7 (vòng 8)
+
+- `GET /metrics` (Prometheus text) và `GET /api/v1/admin/ops/status` + `POST /api/v1/admin/ops/maintenance`
+  là bộ ba quan sát/điều khiển vận hành. Cờ bảo trì nằm ở bảng `ops_flags`; cache đọc trong
+  `app/services/maintenance.py` **phải** bị xoá bằng `invalidate_cache()` sau khi admin đổi cờ, nếu không
+  request vẫn đi qua trong vài giây (đã từng là lỗi H-2).
+- Bốn bảng vận hành (`backup_runs`, `restore_drills`, `alert_deliveries`, `ops_flags`) **không** có
+  `tenant_id` và không bật RLS. Nếu migration tạo chúng bằng superuser thì phải `ALTER TABLE ... OWNER TO
+  app_migrator` (xem `0012_ops_table_ownership`) nếu không test cấm `BYPASSRLS`/ownership sẽ đỏ.
+- Cảnh báo: `ALERT_CHANNELS` chọn kênh, cooldown theo `alert_deliveries` (cùng `alert.key` trong
+  `ALERT_COOLDOWN_MINUTES` sẽ bị bỏ qua). Webhook ký HMAC body, header đúng là `X-BYVIA-Signature-256`.
+  Khi viết drill/test dùng lại cùng alert key, đặt `ALERT_COOLDOWN_MINUTES=0`, đừng nới cooldown trong code.
+- `tools/rls_rotate.py` xoay `RLS_SIGNING_KEY` theo 2 khoá; `prepare` từ chối ngoài `RLS_MAINTENANCE_WINDOW`
+  (UTC) trừ khi `--force`. `tools/storage_policy.py` bật versioning + lifecycle và `verify` khôi phục thật
+  theo `VersionId`.
+- `tools/check_docs_consistency.py` so catalog bảng trong `DATABASE_SCHEMA.md` với `Base.metadata` của ORM
+  (job `docs` phải `pip install -r backend/requirements.txt`). Thêm bảng/endpoint mà không cập nhật tài liệu
+  sẽ làm CI đỏ — đây là chủ ý.
+- CI lint phủ cả `tools/` (`ruff check backend tests tools`); viết script vận hành cũng phải qua ruff.
+- Test suite local chạy đủ đường S3 bằng S3Mock:
+  `TEST_S3_ENDPOINT=http://127.0.0.1:9090 TEST_S3_ACCESS_KEY=s3mock TEST_S3_SECRET_KEY=s3mock pytest`.
+  Hai test rate-limit cần `TEST_REDIS_URL` (compose local không có Redis; CI có).
+
+39. **Prometheus có hai chế độ cấu hình**: `web.yml` (không xác thực, chỉ bind `127.0.0.1`) và `web.generated.yml`
+    (basic auth + TLS, sinh bằng `tools/render_prometheus_config.py`). File sinh ra nằm trong `.gitignore`; đừng commit
+    hash/mật khẩu. Prometheus tự scrape chính nó nên phải có **mật khẩu gốc** (hash bcrypt không dùng lại được).
+40. **Backup giám sát** dùng `tools/backup_observability.py` (snapshot API + tar + manifest SHA-256). Chạy trong service
+    `obs-backup` vì cần mount `prometheus-data` và `infra/observability/data/alertmanager`. Luôn `--verify` trước khi
+    `--restore`; `--restore` chỉ giải nén ra thư mục đích, không ghi vào volume đang chạy.
+41. **`tools/iac_s3.py` không bao giờ xoá object** và không tắt versioning; `apply` chỉ sửa phần drift. Trước khi chạy
+    `apply` lên bucket thật phải có phê duyệt của chủ dự án — mặc định chỉ chạy `plan`/`verify`.
+42. **Workflow `Ops drill (staging)`** chạy theo lịch (02:00 UTC thứ Hai) trên runner GitHub, dựng stack bằng
+    `docker compose` và chạy `tools/ops_drill.py`. Đừng thêm bước gọi dịch vụ trả phí vào workflow này.
+
+### Compose không dùng `env_file` ⇒ biến phải khai báo tường minh (R-12)
+
+`docker-compose.yml` cố ý không dùng `env_file: .env` để tránh đẩy secret vào mọi container. Hệ quả:
+biến nào không nằm trong `environment` của service thì container **không thấy**, dù `.env` có giá trị.
+Lỗi thật đã gặp: `backup`/`restore-drill` thiếu `BACKUP_DESTINATION` ⇒ scheduler fail mỗi lượt với
+"BACKUP_DESTINATION rỗng", trong khi `tools/ops_drill.py` vẫn PASS vì gọi runner in-process với env
+tường minh. Khi thêm tính năng đọc settings mới, phải thêm cả key vào service tương ứng và cập nhật
+`tests/unit/test_compose_backup_env.py` (hoặc test audit compose tương tự).
+
+### Restore drill: chỉ `ok` + `verified` mới là bằng chứng (R-13)
+
+`restore_drills` là nguồn sự thật duy nhất cho "backup phục hồi được". Ba bất biến cần giữ:
+(1) chỉ drill `status='ok'` và `verified=true` mới làm mới tuổi/cảnh báo (`restore_monitor`,
+`byvia_restore_drill_stale`) — `failed`/`skipped` không được reset; (2) mỗi hàng phải có
+`source_backup` (migration `0013`) để đối chiếu `backup_runs.run_id`; (3) drill chỉ thành công khi
+`verify_restored_tree` xác nhận hash + kích thước + manifest nhất quán + không file thừa. Đổi một
+trong ba phải sửa cả `tests/integration/test_restore_drill.py`, `test_restore_monitor.py` và
+`test_metrics_endpoint.py`.

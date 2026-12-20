@@ -1,0 +1,111 @@
+name: Ops drill (staging)
+
+# Diễn tập vận hành tự động trên staging: dựng stack thật bằng docker compose rồi chạy
+# tools/ops_drill.py (backup, restore, readiness, security). Chạy theo lịch, không chặn PR.
+on:
+  schedule:
+    # 02:00 UTC thứ Hai hằng tuần
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Nhóm kiểm tra (BK,SEC,RDY,FR) — để trống là chạy tất cả"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: Diễn tập trên stack thật
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Cài phụ thuộc backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Chuẩn bị .env cho staging
+        run: |
+          cp .env.example .env
+          # Staging dùng giá trị dev tất định; KHÔNG dùng cho production.
+          python - <<'PY'
+          import base64, pathlib, secrets
+          path = pathlib.Path(".env")
+          lines = path.read_text().splitlines()
+          overrides = {
+              "SECRET_KEY": secrets.token_urlsafe(48),
+              "RLS_SIGNING_KEY": secrets.token_urlsafe(48),
+              "OAUTH_TOKEN_ENC_KEY": base64.b64encode(secrets.token_bytes(32)).decode(),
+          }
+          out, seen = [], set()
+          for line in lines:
+              key = line.split("=", 1)[0] if "=" in line else ""
+              if key in overrides:
+                  out.append(f"{key}={overrides[key]}")
+                  seen.add(key)
+              else:
+                  out.append(line)
+          for key, value in overrides.items():
+              if key not in seen:
+                  out.append(f"{key}={value}")
+          path.write_text("\n".join(out) + "\n")
+          PY
+
+      - name: Dựng stack
+        run: |
+          docker compose up -d --build db
+          docker compose up -d migrate
+          docker compose up -d api worker
+
+      - name: Chờ API sẵn sàng
+        run: |
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/ready || true)
+            [ "$code" = "200" ] && { echo "ready sau ${i} lần thử"; exit 0; }
+            sleep 5
+          done
+          echo "API không sẵn sàng"; docker compose ps; docker compose logs --tail 100 api; exit 1
+
+      - name: Chạy diễn tập
+        run: |
+          ARGS=""
+          if [ -n "${{ github.event.inputs.only }}" ]; then ARGS="--only ${{ github.event.inputs.only }}"; fi
+          python3 tools/ops_drill.py $ARGS --report ops-drill-report.json
+
+      - name: Lưu báo cáo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-drill-report
+          path: ops-drill-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Log stack khi lỗi
+        if: failure()
+        run: docker compose logs --tail 200 > ops-drill-logs.txt || true
+
+      - name: Lưu log khi lỗi
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-drill-logs
+          path: ops-drill-logs.txt
+          retention-days: 14
+
+      - name: Dọn stack
+        if: always()
+        run: docker compose down -v || true

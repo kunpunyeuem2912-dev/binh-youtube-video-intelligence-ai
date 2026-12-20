@@ -83,7 +83,7 @@ Ghi chú: access token giữ **trong memory** của frontend (React context), kh
 | `app_auth` | có | chỉ 6 endpoint xác thực (`get_auth_db`) | như `app_rw` + `INSERT/UPDATE users` (gồm `password_hash`) + `INSERT tenants` + EXECUTE 2 hàm hash | đọc `password_hash` bằng `SELECT`, `DELETE`, DDL |
 | `app_worker` | có | `python -m app.worker` | CRUD bảng tenant **trong đúng tenant đã ký** (`app.worker_sig`), `EXECUTE worker_tenant_ids_with_jobs()` | đọc dữ liệu tenant khác (nhánh `current_user='app_worker'` đã bị xoá ở `0006`), đọc/ghi `users`, `tenants`, EXECUTE hàm hash, `tenant_member_directory()`, `my_workspaces()` |
 | `app_migrator` | có | Alembic (service `migrate`) | sở hữu toàn bộ bảng/sequence/enum từ `0004` → DDL cho migration sau | không phải superuser, không `BYPASSRLS`, không `CREATEROLE`; từ `0005` mọi bảng tenant `FORCE ROW LEVEL SECURITY` nên chủ bảng **cũng** bị RLS chặn (trước `0005` chủ bảng đọc được dữ liệu mọi tenant — xem §17 F-2); không đọc được `app_rls_secret` (chủ bảng là `app_definer`); không `SET ROLE` được sang role khác |
-| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` + bảng khoá `app_rls_secret` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm |
+| `app_definer` | **không** (`NOLOGIN`) | chỉ làm chủ hàm `SECURITY DEFINER` + bảng khoá `app_rls_secret` | `BYPASSRLS` để hàm hẹp đọc được dữ liệu toàn cục | không thể đăng nhập, không có quyền bảng nào ngoài `SELECT` phục vụ hàm (`background_jobs`, `invitations`, `memberships`, `tenants`, `users`, và `analyses` từ `0009` — hàm chỉ trả `tenant_id`) |
 | `app_auditor` | không | kiểm toán nội bộ | `BYPASSRLS` chỉ đọc | không đăng nhập |
 
 Vì `app_definer` không đăng nhập được, quyền `BYPASSRLS` chỉ dùng được **qua đúng những hàm đã liệt kê**, không mở đường đọc toàn bộ dữ liệu.
@@ -170,13 +170,28 @@ Quy tắc:
 3. **Không secret trong log.** Logger filter che các key khớp `(?i)(api[_-]?key|token|secret|password|authorization)`.
 4. **Không secret trong error response.** Message lỗi cho client là mã + mô tả nghiệp vụ.
 5. **CI**: `gitleaks detect` + `pip-audit` + `npm audit --audit-level=high` + `bandit`.
-6. **Xoay khoá**: `OAUTH_TOKEN_ENC_KEY` hỗ trợ nhiều key qua `OAUTH_TOKEN_ENC_KEY_ID`; quy trình: thêm key mới → chạy job `oauth.reencrypt` → xoá key cũ sau 30 ngày.
+6. **Xoay khoá**: `OAUTH_TOKEN_ENC_KEYS` giữ nhiều khoá theo id; token ghi kèm `oauth_connections.token_key_id` nên đổi khoá không làm mất token đã lưu. Quy trình đầy đủ và đã kiểm chứng: `OPERATIONS_CHECKLIST.md` §2.4. Chưa có job mã hoá lại hàng loạt — chỉ xoá khoá cũ sau khi đã xác nhận không còn bản ghi tham chiếu.
 7. **Least privilege theo container**: không dùng `env_file: .env` cho `api`/`worker`. Compose chỉ đọc `.env` để nội suy `${...}`; mỗi service khai báo đúng biến của mình, nên `MIGRATION_DATABASE_URL` (DSN role owner) và mật khẩu các role khác không bao giờ vào container runtime. Guard `Settings.validate_for_startup()` từ chối khởi động ở production nếu `MIGRATION_DATABASE_URL` khác rỗng; `verify_runtime_role()` từ chối role có `rolsuper`/`rolbypassrls`/`rolcreaterole`.
 
 ### 6.1 Bảng biến môi trường (khớp 1-1 với `.env.example`)
 
 | Variable | Purpose | Secret? |
 |---|---|---|
+| PROMETHEUS_CONFIG_FILE | Tên file cấu hình Prometheus dùng khi khởi động (`prometheus.yml` hoặc bản sinh) | no |
+| PROMETHEUS_WEB_CONFIG_FILE | Tên file web config (`web.yml` không xác thực, `web.generated.yml` có auth/TLS) | no |
+| PROMETHEUS_BASIC_AUTH_ENABLED | Bật basic auth cho datasource Prometheus trong Grafana | no |
+| PROMETHEUS_BASIC_AUTH_USER | User basic auth của Prometheus (chỉ trong `.env`, không commit) | yes |
+| PROMETHEUS_BASIC_AUTH_PASSWORD | Mật khẩu gốc của user Prometheus, dùng cho tự scrape và Grafana | yes |
+| PROMETHEUS_BASIC_AUTH_PASSWORD_HASH | Hash bcrypt cho `basic_auth_users` của Prometheus | yes |
+| PROMETHEUS_TLS_CERT_FILE | Đường dẫn chứng chỉ TLS trong container Prometheus | no |
+| PROMETHEUS_TLS_KEY_FILE | Đường dẫn khoá TLS trong container Prometheus | yes |
+| PROMETHEUS_TLS_CERT_HOST_FILE | Đường dẫn chứng chỉ trên host để renderer kiểm tra tồn tại | no |
+| PROMETHEUS_TLS_KEY_HOST_FILE | Đường dẫn khoá TLS trên host để renderer kiểm tra tồn tại | yes |
+| PROMETHEUS_TLS_SKIP_VERIFY | Bỏ kiểm chứng chỉ (chỉ dev với chứng chỉ tự ký; production để false) | no |
+| PROMETHEUS_DATASOURCE_URL | URL Prometheus cho datasource Grafana (`https://prometheus:9090` khi bật TLS) | no |
+| PROMETHEUS_BACKUP_URL | URL Prometheus cho `tools/backup_observability.py` gọi API snapshot | no |
+| OBS_BACKUP_INTERVAL | Chu kỳ backup dữ liệu giám sát (giây), mặc định 86400 | no |
+| OBS_BACKUP_KEEP | Số manifest backup giám sát giữ lại trước khi xoá bản cũ | no |
 | APP_ENV | Môi trường chạy: development/test/production | no |
 | APP_NAME | Tên hiển thị trong log/metrics | no |
 | APP_BASE_URL | URL công khai của backend, dùng tạo link | no |
@@ -214,7 +229,8 @@ Quy tắc:
 | RLS_SIGNING_KEY | Khoá HMAC-SHA256 ký identity context RLS (≥ 32 byte); phải khớp `app_rls_secret` | yes |
 | RLS_CONTEXT_TTL_SECONDS | Thời sống của identity context đã ký (mặc định 900) | no |
 | OAUTH_TOKEN_ENC_KEY | Khoá AES-256-GCM (base64, 32 byte) | yes |
-| OAUTH_TOKEN_ENC_KEY_ID | ID phiên bản khoá để xoay vòng | no |
+| OAUTH_TOKEN_ENC_KEY_ID | ID phiên bản khoá đang dùng để mã hoá token OAuth | no |
+| OAUTH_TOKEN_ENC_KEYS | JSON map `id→base64` các khoá còn dùng để giải mã (xoay vòng khoá) | no |
 | FEATURE_MOCK_MODE | Cho phép chạy chế độ mock | no |
 | FEATURE_CHANNEL_ANALYTICS | Cho phép mode channel_owned | no |
 | FEATURE_COMPETITOR_MODE | Cho phép mode competitor | no |
@@ -230,14 +246,70 @@ Quy tắc:
 | STORAGE_S3_BUCKET | Tên bucket khi `STORAGE_BACKEND=s3` | yes |
 | STORAGE_S3_REGION | Region của bucket S3/R2/MinIO | no |
 | STORAGE_S3_ENDPOINT | Endpoint tuỳ biến cho R2/MinIO | no |
-| EMAIL_BACKEND | console (Phase 1) hoặc provider gửi thật ở giai đoạn sau | no |
+| STORAGE_S3_ACCESS_KEY | Access key S3 (để trống ở `.env.example`) | yes |
+| STORAGE_S3_SECRET_KEY | Secret key S3 (để trống ở `.env.example`) | yes |
+| STORAGE_S3_SSE | Thuật toán mã hoá khi ghi object (`AES256`; rỗng = tắt) | no |
+| STORAGE_S3_TIMEOUT_SECONDS | Timeout kết nối/đọc S3, có retry 3 lần | no |
+| STORAGE_HEALTH_CACHE_SECONDS | Cache kết quả probe storage trong `/health/ready` (0 = luôn probe) | no |
+| EMAIL_BACKEND | console (dev) hoặc smtp (gửi thật) | no |
 | EMAIL_FROM | Địa chỉ gửi mặc định | no |
+| SMTP_HOST | SMTP server khi `EMAIL_BACKEND=smtp` | no |
+| SMTP_PORT | Cổng SMTP (587 cho starttls, 465 cho ssl) | no |
+| SMTP_USERNAME | Tài khoản SMTP (để trống nếu server nội bộ không cần auth) | yes |
+| SMTP_PASSWORD | Mật khẩu SMTP (để trống ở `.env.example`) | yes |
+| SMTP_SECURITY | starttls (mặc định) hoặc ssl; `none` bị chặn ở production | no |
+| SMTP_TIMEOUT_SECONDS | Timeout gửi email | no |
+| BACKUP_ENABLED | `true` = service backup chạy scheduler định kỳ | no |
+| BACKUP_INTERVAL_HOURS | Khoảng cách giữa hai lượt backup | no |
+| BACKUP_DESTINATION | Đích ngoài máy chính: `file:///backup` hoặc `s3://bucket/prefix` | no |
+| BACKUP_WORK_DIR | Thư mục tạm chứa bản backup trước khi đẩy đi | no |
+| BACKUP_RETENTION_DAYS | Số ngày giữ bản backup cũ trước khi dọn | no |
+| BACKUP_ALERT_EMAIL | Email nhận cảnh báo khi backup thất bại (rỗng = chỉ ghi log) | no |
+| BACKUP_MAX_AGE_HOURS | Tuổi tối đa của bản backup gần nhất trước khi cảnh báo "backup quá cũ" | no |
+| BACKUP_S3_REGION | Region của bucket backup (tài khoản riêng) | no |
+| BACKUP_S3_ENDPOINT | Endpoint bucket backup (R2/MinIO) | no |
+| BACKUP_S3_ACCESS_KEY | Access key bucket backup (để trống ở `.env.example`) | yes |
+| BACKUP_S3_SECRET_KEY | Secret key bucket backup (để trống ở `.env.example`) | yes |
+| BACKUP_S3_SSE | Mã hoá object khi đẩy backup (`AES256`; rỗng = tắt) | no |
+| ALERT_CHANNELS | Kênh cảnh báo: `email`, `webhook`, `slack` (rỗng = chỉ ghi log) | no |
+| ALERT_WEBHOOK_URL | Webhook nhận JSON cảnh báo; production bắt buộc https | yes |
+| ALERT_WEBHOOK_SECRET | Khoá HMAC ký body webhook (`X-BYVIA-Signature-256`) | yes |
+| ALERT_WEBHOOK_TIMEOUT_SECONDS | Timeout gọi webhook | no |
+| SLACK_WEBHOOK_URL | Incoming webhook Slack khi `ALERT_CHANNELS` có `slack` | yes |
+| ALERT_COOLDOWN_MINUTES | Không gửi lặp cùng cảnh báo trong khoảng này | no |
+| METRICS_ENABLED | Bật endpoint `/metrics` | no |
+| METRICS_TOKEN | Bearer token cho `/metrics` (rỗng = không yêu cầu; production nên đặt ≥ 16 ký tự) | yes |
+| MAINTENANCE_MODE | Bật cửa sổ bảo trì bằng env (cờ DB `ops_flags` được ưu tiên) | no |
+| MAINTENANCE_MESSAGE | Thông điệp trả về khi đang bảo trì | no |
+| RLS_MAINTENANCE_WINDOW | Khung giờ UTC được xoay `RLS_SIGNING_KEY` (`daily 02:00-04:00`, `Sun 02:00-04:00`) | no |
+| RESTORE_DRILL_ENABLED | Bật scheduler diễn tập restore | no |
+| RESTORE_DRILL_INTERVAL_HOURS | Khoảng cách giữa hai lượt diễn tập restore | no |
+| RESTORE_DRILL_WORK_DIR | Thư mục tạm khi diễn tập restore | no |
+| RESTORE_DRILL_KEEP_DIRS | Số thư mục drill giữ lại | no |
+| RESTORE_DRILL_ALLOW_PRODUCTION | Cho phép diễn tập restore ở production (mặc định chặn) | no |
+| RESTORE_DRILL_MAX_AGE_HOURS | Ngưỡng cảnh báo khi chưa có drill thành công (mặc định 240h) | no |
+| GRAFANA_ADMIN_USER | Tài khoản admin Grafana (profile `obs`) | no |
+| GRAFANA_ADMIN_PASSWORD | Mật khẩu admin Grafana; rỗng = `admin` chỉ dùng cho dev, production bắt buộc đặt | yes |
+| GRAFANA_ROOT_URL | URL công khai của Grafana để sinh link trong email cảnh báo | no |
+| GRAFANA_SMTP_ENABLED | Bật gửi email cảnh báo từ Grafana | no |
+| GRAFANA_SMTP_FROM | Địa chỉ người gửi của Grafana (phải có domain đầy đủ) | no |
+| GRAFANA_SMTP_SKIP_VERIFY | Bỏ kiểm chứng chỉ TLS khi SMTP nội bộ tự ký | no |
+| ALERTMANAGER_WEBHOOK_URL | Webhook nhận cảnh báo hạ tầng; chỉ render vào file cục bộ 0600 (gitignore), không commit | no |
+| ALERTMANAGER_EMAIL_TO | Hộp thư nhận cảnh báo hạ tầng qua SMTP | no |
+| ALERTMANAGER_ALLOW_INSECURE_HTTP | Cho phép webhook `http://` (chỉ mạng nội bộ); mặc định từ chối | no |
+| ALERTMANAGER_SMTP_REQUIRE_TLS | Bắt buộc STARTTLS khi Alertmanager gửi email | no |
+| OBS_UID | UID chạy container Alertmanager để đọc được file cấu hình 0600 | no |
+| OBS_GID | GID chạy container Alertmanager | no |
+| WEB_CONCURRENCY | Số worker API; >1 phải tắt `METRICS_HTTP_SERIES` hoặc dùng multiprocess | no |
+| METRICS_HTTP_SERIES | Bật/tắt series HTTP trong `/metrics` (mặc định bật, chỉ đúng với 1 worker) | no |
 | MAX_UPLOAD_MB | Giới hạn dung lượng upload | no |
 | FFMPEG_BINARY | Đường dẫn ffmpeg | no |
 | FFPROBE_BINARY | Đường dẫn ffprobe | no |
 | VIDEO_ENGINE_MAX_SECONDS | Thời lượng media tối đa được xử lý | no |
 | VITE_API_BASE_URL | Base URL API cho frontend | no |
 | VITE_APP_NAME | Tên app hiển thị trên UI | no |
+| VITE_ALLOWED_HOSTS | Danh sách host được gọi Vite dev server (dev-only, mặc định chỉ localhost) | no |
+| ANALYSIS_STALE_MINUTES | Số phút không tiến triển thì worker đánh dấu analysis/job thất bại (`0` = tắt) | no |
 
 ## 7. Mã hoá token OAuth
 
@@ -427,7 +499,11 @@ Phạm vi: hai rủi ro được giao xử lý trước khi merge PR #1 — (a) 
 | R-4 | Chi phí xác minh: mỗi policy gọi hàm xác minh (HMAC + 1 dòng) | Thấp | Đo dev ~0,05 ms/lần; có thể cache theo transaction nếu Phase 2 tăng tải |
 | R-5 | `0006` cần credential mạnh (F-14) | Thấp | Chấp nhận, đã cô lập ở service `migrate` |
 | R-6 | `app_migrator` vẫn có thể `NO FORCE RLS` (chủ bảng) | Trung bình (cần credential) | Cô lập credential (F-1); **guard khởi động** của api/worker từ chối phục vụ nếu bất kỳ bảng `tenant_id` nào mất FORCE RLS (fail-closed, không rò dữ liệu âm thầm); test `test_startup_guard_refuses_table_without_force_rls` |
-| R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | Thấp (chỉ dev) | `tools/align_db_role_passwords.sh` + `TEST_*_DB_PASSWORD` trùng `.env` |
+| R-7 | `pytest` đặt lại mật khẩu role cấp cluster (F-8) | **Đã xử lý tận gốc** | `tests/role_password_guard.py` chụp/trả lại verifier `pg_authid.rolpassword`; test `test_role_password_restore.py` |
+| R-8 | Prometheus mở `--web.enable-admin-api` (cần cho snapshot backup) | Trung bình nếu không xác thực | Chỉ bind `127.0.0.1`; staging/production bật basic auth + TLS bằng `tools/render_prometheus_config.py` |
+| R-9 | `PROMETHEUS_TLS_SKIP_VERIFY=true` bỏ kiểm chứng chỉ | Thấp (chỉ dev) | Chỉ dùng cho chứng chỉ tự ký; production để `false` và dùng CA thật |
+| R-10 | Backup giám sát nằm cùng máy với dữ liệu | Trung bình | Đẩy bản backup ra đích ngoài (S3 tương thích, trong hạn mức free tier) trước khi lên production; xem ADR 0002 |
+| R-11 | Mật khẩu Prometheus (`PROMETHEUS_BASIC_AUTH_PASSWORD`) nằm trong `.env` và `scrape_password` 0640 | Thấp | `.env` không commit (gitleaks trong CI); `scrape_password` gitignore, chỉ group `OBS_GID` đọc được |
 
 ## 19. Xác minh bảo mật cuối trước khi merge PR #1 (2026-12-18)
 
@@ -436,7 +512,7 @@ Báo cáo đầy đủ, có bảng PASS/FAIL và lệnh tái lập: **`SECURITY_
 Tóm tắt: 10/10 hạng mục PASS trên PostgreSQL 16 thật — kịch bản 2 tenant × 2 user (31 test mới trong
 `tests/isolation/test_final_verification.py`), 232 test toàn bộ xanh, migration `0001→0006` trên DB trống và
 `0005→0006` trên DB có dữ liệu, gitleaks quét 13 commit không phát hiện secret, `docker compose build` + stack healthy.
-Không còn lỗi **Critical/High**; rủi ro còn lại là R-1…R-7 ở §18.3.
+Không còn lỗi **Critical/High**; rủi ro còn lại là R-1…R-11 ở §18.3.
 
 Hai thay đổi code phát sinh từ vòng xác minh:
 
@@ -480,3 +556,152 @@ Yêu cầu: không còn rủi ro **Critical/High**, và các rủi ro Thấp/Tru
 - R-6 **Trung bình, có kiểm soát bù đã chứng minh**: chỉ role `app_migrator` (credential chỉ ở service `migrate`)
   làm được, và mọi hành vi tắt FORCE RLS khiến api/worker **từ chối khởi động**.
 - R-1 **Trung bình**: có công cụ xoay khoá + quy trình; bản chất rủi ro là "lộ secret" nên không thể triệt tiêu bằng code.
+
+## 21. Phase 5 — kho object S3, khoá phụ thuộc và phục hồi sau sự cố (2026-12-18)
+
+Báo cáo Markdown, transcript và bản export **không nằm trong PostgreSQL**, nên backup DB không đủ để phục hồi.
+Phase 5 bổ sung lớp lưu trữ S3 thật, mã hoá khi lưu, khoá phụ thuộc tất định và quy trình backup/restore có kiểm tra
+SHA-256.
+
+### 21.1 Kiểm soát ở tầng storage
+
+| Kiểm soát | Cách làm | Bằng chứng |
+|---|---|---|
+| Khoá object luôn theo tenant | `tenant_key()` sinh `tenants/<tenant_id>/...`; `S3StorageBackend._check_key` **từ chối** mọi key ngoài `tenants/` (kể cả `tenants/../x`) | `test_s3_backend_rejects_keys_outside_tenant_prefix` |
+| Mã hoá khi lưu | `STORAGE_S3_SSE` (mặc định `AES256`) → mọi `put_object` gửi `ServerSideEncryption` | `test_object_is_encrypted_at_rest` (đọc lại metadata từ S3 thật) |
+| Không "mất báo cáo" giả | `exists()` chỉ trả `False` khi S3 trả 404; lỗi quyền/mạng ném `StorageError` → API trả `503 STORAGE_UNAVAILABLE` | `test_missing_object_is_not_reported_as_infrastructure_error` |
+| Retry + timeout | boto3 `Config(retries=3, connect_timeout/read_timeout=STORAGE_S3_TIMEOUT_SECONDS)` | cấu hình trong `app/services/storage.py` |
+| Credential tách khỏi repo | `STORAGE_S3_ACCESS_KEY`/`SECRET` chỉ có trong `.env`; `.env.example` để trống; CI quét gitleaks | job `Secret scan (gitleaks)` xanh |
+
+### 21.2 Runbook backup / phục hồi
+
+```bash
+# 1. Backup. Backend local trong Docker: trỏ vào volume `byvia_storage`
+sudo STORAGE_LOCAL_DIR=/var/lib/docker/volumes/byvia_storage/_data \
+  python3 tools/backup_storage.py --dest /backup/byvia-$(date +%F)
+#    Backend S3: chạy trực tiếp, đọc STORAGE_* từ .env
+python3 tools/backup_storage.py --dest /backup/byvia-$(date +%F)
+# 2. Kiểm tra backup bất kỳ lúc nào (không ghi gì)
+python3 tools/backup_storage.py --dest /backup/byvia-2026-12-18 --verify
+# 3. Phục hồi (kiểm tra SHA-256 trước, huỷ nếu thiếu/hỏng)
+python3 tools/restore_storage.py --src /backup/byvia-2026-12-18
+```
+
+Backup rỗng là **lỗi cấu hình**, không phải "storage trống": `backup_storage()` ném `StorageError` và CLI trả exit 2
+(`test_backup_refuses_empty_storage`). Chỉ dùng `--allow-empty` khi thật sự chưa có object nào.
+
+`manifest.json` ghi `sha256` + kích thước từng object. `restore_storage()` **từ chối** backup thiếu hoặc hỏng file
+(`test_restore_refuses_corrupted_backup`) để không ghi đè dữ liệu tốt bằng dữ liệu hỏng.
+
+### 21.3 Bằng chứng phục hồi (chạy thật, không mock)
+
+| Kịch bản | Kết quả |
+|---|---|
+| `tests/integration/test_storage_recovery.py::test_backup_restore_recovers_report_from_total_storage_loss` | Worker chạy thật sinh báo cáo → backup → **xoá sạch file trên đĩa** → API trả `503 STORAGE_UNAVAILABLE` → restore → API trả lại đúng Markdown gốc (so sánh bằng nhau) |
+| `tests/integration/test_s3_storage.py` (3 test, chạy với S3 thật) | roundtrip save/read/list/delete, SSE `AES256` trong metadata, object thiếu → `False` không lẫn lỗi hạ tầng |
+| Backup/restore qua S3 thật | 3 object → backup → xoá hết → `restored: 3, ok: true`, nội dung đọc lại đúng |
+| CLI trên volume Docker thật | `backup_storage.py` đọc volume `byvia_storage` → 2 object, `ok: true`; `restore_storage.py` → `restored: 2` |
+| CLI chặn backup rỗng | Chạy sai `STORAGE_LOCAL_DIR` → exit 2 kèm thông điệp chỉ đúng biến cần kiểm tra |
+| CI | service `s3mock` trong job backend → test S3 **chạy thật trong CI**: run [50354798827](https://github.com/kunpunyeuem2912-dev/binh-youtube-video-intelligence-ai/actions/runs/50354798827) `297 passed, 0 skipped` |
+
+### 21.4 Khoá phụ thuộc (dependency lock)
+
+| Hạng mục | Thay đổi |
+|---|---|
+| `backend/requirements.lock`, `backend/requirements-dev.lock` | Pin toàn bộ cây phụ thuộc (kể cả transitive) bằng `uv pip compile`, Python 3.12 |
+| `backend/Dockerfile` | Cài từ `requirements.lock` → image tái lập được, không trôi phiên bản |
+| CI | `pip install -r backend/requirements-dev.lock` + bước `Verify lock files are in sync` (compile lại và `diff`) → sửa `requirements*.txt` mà quên regenerate là CI đỏ |
+
+`LOCK_CUTOFF` (mặc định `2026-12-15`) làm bước kiểm tra **tất định**: `--exclude-newer` chặn mọi bản
+phát hành sau mốc đó, nên PyPI ra bản vá mới không làm CI đỏ khi không ai sửa gì (đã xảy ra với
+`boto3`/`starlette` trước khi thêm mốc). Muốn nâng phụ thuộc thì nâng mốc một cách có chủ ý.
+
+Regenerate sau khi đổi phụ thuộc (dùng đúng `uv==0.14.0` và `LOCK_CUTOFF` như CI):
+
+```bash
+uv pip compile backend/requirements.txt --python-version 3.12 --no-header --upgrade \
+  --exclude-newer 2026-12-15 -o backend/requirements.lock
+uv pip compile backend/requirements-dev.txt --python-version 3.12 --no-header --upgrade \
+  --exclude-newer 2026-12-15 -o backend/requirements-dev.lock
+```
+
+### 21.5 Rủi ro còn lại của Phase 5
+
+| ID | Rủi ro | Mức | Trạng thái |
+|---|---|---|---|
+| P5-R1 | ~~Backup đang là "kéo về đĩa local"; chưa đẩy sang nơi khác~~ | Trung bình | ✅ đóng ở §22 (scheduler + đích ngoài) |
+| P5-R2 | Chưa có versioning/lifecycle trên bucket (xóa nhầm object là mất) | Trung bình | ⬜ bật bucket versioning khi tạo bucket thật |
+| P5-R3 | SSE dùng khoá do backend quản lý (SSE-S3); chưa dùng SSE-KMS/CMK của khách | Thấp | ⬜ cân nhắc khi có khách yêu cầu |
+| P5-R4 | Backup chưa được diễn tập theo lịch (chỉ chạy trong test) | Thấp | ⬜ đưa vào checklist vận hành hằng tháng |
+
+## 22. Vòng 7 — Backup tự động ra đích ngoài, cảnh báo thất bại, readiness kiểm storage (2026-12-18)
+
+### 22.1 Kiểm soát backup tự động
+
+| Kiểm soát | Cách làm | Bằng chứng |
+|---|---|---|
+| Đích ngoài máy chính | `BACKUP_DESTINATION` chỉ nhận `file://` (ổ/NFS) hoặc `s3://bucket/prefix`; đích là bucket/tài khoản riêng với credential `BACKUP_S3_*` | `test_backup_pushes_verifiable_copy_to_external_directory`, `test_backup_to_s3_destination_and_prune` |
+| Không chạy chồng | Advisory lock Postgres `BACKUP_LOCK_ID` giữ suốt lượt chạy; lượt thứ hai trả `skipped` | `test_backup_skips_when_another_instance_holds_lock` |
+| Toàn vẹn trước khi đẩy | `manifest.json` + SHA-256; `verify_backup()` chạy lại trước khi push, sai lệch → `failed` | `test_backup_pushes_verifiable_copy_to_external_directory`, `test_external_copy_can_restore_after_primary_storage_loss` |
+| Mã hoá bản trên S3 | `BACKUP_S3_SSE` (mặc định `AES256`) áp cho mọi object đẩy lên | E2E container: `head_object` trả `ServerSideEncryption=AES256` |
+| Không backup rỗng | 0 object → `StorageError` thay vì đẩy bản rỗng | `test_backup_refuses_empty_storage` (vòng 6) |
+| Retention | Xoá run cũ hơn `BACKUP_RETENTION_DAYS`, danh sách trả trong `removed_runs` | `test_backup_prunes_runs_older_than_retention`, E2E `PRUNED` |
+| Nhật ký | Log JSON `backup.ok`/`backup.failed`/`backup.skipped` + `last_status.json` trong `BACKUP_WORK_DIR` | E2E container log, `test_backup_failure_sends_alert_email` |
+| Cảnh báo thất bại | Email tới `BACKUP_ALERT_EMAIL` qua `SMTPSender` thật; không cấu hình → log `backup.alert_skipped` | `test_smtp_sender_delivers_alert_message`, `test_backup_without_alert_email_still_logs_failure` |
+| Lỗi bucket rõ nghĩa | `NoSuchBucket` → "bucket backup 'x' chưa tồn tại"; AccessDenied → "không có quyền" | `test_backup_to_missing_bucket_reports_clear_error`, `test_s3_write_error_explains_missing_bucket` |
+| SMTP an toàn | `SMTP_SECURITY=none` bị **từ chối** ở `APP_ENV=production`; thiếu `SMTP_HOST` cũng bị từ chối | `test_smtp_security_none_rejected_in_production`, `test_smtp_config_requires_host` |
+| Quyền thư mục | Image tạo `/app/var/backups` thuộc `appuser` (uid 10001); thư mục bind-mount phải `chown 10001:10001` | E2E: lỗi `Permission denied` trước khi sửa, `backup.ok` sau khi sửa |
+| Không tự thoát khi tắt | `BACKUP_ENABLED=false` → log `backup.disabled` và container chờ (tránh restart loop của `restart: unless-stopped`) | E2E container |
+
+### 22.2 Readiness kiểm storage (P5-R5)
+
+`GET /api/v1/health/ready` giờ trả thêm `storage` và `storage_detail`:
+
+| Trường hợp | Phản hồi |
+|---|---|
+| Storage bình thường | `200 {"status":"ok","database":"ok","migrations":"0009","storage":"ok","storage_detail":null}` |
+| Bucket thiếu (S3) | `503 {"status":"error","storage":"error","storage_detail":"bucket … chưa tồn tại"}` |
+| Thư mục local không tạo/ghi được | `503` + `storage_detail` nêu đường dẫn |
+| DB lỗi | `503` với `database: "error"` (storage vẫn được probe) |
+
+- Probe thật: `head_bucket` (S3) hoặc `mkdir`+ghi/xoá file thử (local) — không chỉ kiểm "đã cấu hình".
+- Cache TTL `STORAGE_HEALTH_CACHE_SECONDS` (mặc định 15s) để health check của load balancer không tạo tải lên S3.
+- Lỗi storage **không** bị hạ cấp thành cảnh báo: readiness trả `503` để orchestrator ngừng đẩy traffic.
+
+### 22.3 Runbook khi nhận cảnh báo backup thất bại
+
+1. Đọc log JSON của container `backup` (`backup.failed` có `run_id`, `error`, `destination`) hoặc `last_status.json`.
+2. Phân loại theo thông điệp:
+   - `bucket backup '<x>' chưa tồn tại` → tạo bucket hoặc sửa `BACKUP_DESTINATION`.
+   - `không có quyền` / `AccessDenied` → kiểm tra `BACKUP_S3_ACCESS_KEY`/`SECRET`, bucket policy.
+   - `BACKUP_DESTINATION rỗng` → chưa cấu hình đích ngoài; backup chưa đạt yêu cầu P5-R1.
+   - `Permission denied` với `file://` → `chown 10001:10001 <thư mục>`.
+   - `không có object nào dưới 'tenants/'` → trỏ sai `STORAGE_BACKEND`/`STORAGE_LOCAL_DIR`.
+3. Chạy lại một lượt và xác nhận `ok`:
+   `docker compose --profile backup run --rm backup python -m app.backup_worker --once`
+4. Diễn tập phục hồi từ chính bản vừa đẩy:
+   `python3 tools/restore_storage.py --src <đích>/<run_id> --verify-only`
+5. Nếu backup hỏng quá 2×`BACKUP_INTERVAL_HOURS`, coi là sự cố dữ liệu: thông báo khách và kiểm tra dung lượng/credential.
+
+## 23. Vòng 8 — bảo trì, ops admin, cảnh báo đa kênh, xoay khoá (2026-12-19)
+
+### 23.1 Kiểm soát mới
+
+| Kiểm soát | Cách làm | Vì sao an toàn |
+|---|---|---|
+| Cổng bảo trì | Middleware đọc cờ `ops_flags.maintenance_mode` qua cache 5 giây, cache bị xoá ngay khi admin đổi cờ; route nghiệp vụ trả `503 MAINTENANCE_MODE` + `Retry-After` | Chỉ chặn đường ghi/đọc nghiệp vụ; `/health/*`, `/metrics` vẫn 200 để LB và Prometheus hoạt động. Cờ hết hạn tự tắt nên không khoá hệ thống vĩnh viễn |
+| Ops admin API | `GET /api/v1/admin/ops/status`, `POST /api/v1/admin/ops/maintenance` yêu cầu platform admin (`require_role`) | Không lộ dữ liệu tenant (chỉ trạng thái vận hành); ghi `audit_logs` khi đổi cờ |
+| Cảnh báo đa kênh | `ALERT_CHANNELS` (console/email/webhook/slack); webhook ký HMAC-SHA256 body bằng `ALERT_WEBHOOK_SECRET`, header `X-BYVIA-Signature-256` | Bên nhận xác minh được nguồn gửi; production bắt buộc `https`; cooldown theo `alert_deliveries` chống ngập kênh |
+| Không rò credential trong cảnh báo | `error` của backup/drill được lọc trước khi ghi DB và gửi đi | Tránh đẩy DSN/khoá vào email/webhook |
+| Xoay `RLS_SIGNING_KEY` | Hai khoá (`secret`, `previous_secret`), hàm xác minh chấp nhận cả hai; `tools/rls_rotate.py` có cửa sổ bảo trì, `verify`, `finalize`, `rollback` | Không có thời điểm policy trả 0 dòng; công cụ chỉ in fingerprint, không in khoá |
+| Bucket có versioning + lifecycle | `tools/storage_policy.py apply/verify` | Chống xoá nhầm (khôi phục theo `VersionId`), dọn upload dở; `verify` chứng minh khôi phục được thật |
+| `/metrics` có thể đặt token | `METRICS_ENABLED`, `METRICS_TOKEN` (Bearer) | Mặc định mở trong mạng nội bộ; production nên đặt token để tránh lộ số liệu vận hành |
+
+### 23.2 Bất biến đã kiểm chứng
+
+- Cờ bảo trì có hiệu lực **ngay** sau khi admin đổi (test `test_maintenance_toggle_takes_effect_immediately`).
+- `/health/ready` trả 503 khi bảo trì, `/metrics` vẫn 200 (test + đo HTTP thật).
+- Bảng vận hành thuộc `app_migrator`, không bảng nào bật `BYPASSRLS`, `app_auth` không đọc được
+  (test `test_ops_tables_owned_by_migrator_and_not_readable_by_auth`).
+- `prepare` của `rls_rotate` ngoài cửa sổ bảo trì bị từ chối và **không** thay khoá (đo fingerprint trước/sau).
+- Chữ ký webhook dùng đúng tên header `X-BYVIA-Signature-256` (test `tests/integration/test_alerting_webhook.py`).

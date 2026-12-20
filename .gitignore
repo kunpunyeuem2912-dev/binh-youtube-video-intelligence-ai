@@ -11,6 +11,7 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+node_modules/
 downloads/
 eggs/
 .eggs/
@@ -221,3 +222,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Đích backup ngoài khi chạy compose profile `backup` (không commit dữ liệu)
+backups-offsite/
+
+# Báo cáo diễn tập vận hành (sinh tự động, không commit)
+ops-drill-report.json
+
+# Sinh từ .env, có thể chứa webhook URL / mật khẩu SMTP
+infra/observability/alertmanager/alertmanager.generated.yml
+# Dữ liệu runtime của stack giám sát (silence, notification log)
+infra/observability/data/
+
+# Cấu hình Prometheus sinh từ .env (chứa hash/mật khẩu + đường dẫn TLS)
+infra/observability/prometheus/web.generated.yml
+infra/observability/prometheus/prometheus.generated.yml
+infra/observability/prometheus/scrape_password
+
+# TLS dev tự ký (không commit)
+infra/observability/prometheus/tls/
