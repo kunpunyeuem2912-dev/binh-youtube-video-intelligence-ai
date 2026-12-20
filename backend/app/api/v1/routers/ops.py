@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.core.config import Settings, get_settings
 from app.db.deps import PlatformAdmin, TenantDb
 from app.models.ops import BackupRun, RestoreDrill
-from app.services import backup_monitor, maintenance
+from app.services import backup_monitor, maintenance, restore_monitor
 from app.services.alerting import recent_alerts
 from app.services.storage import storage_health
 
@@ -31,6 +31,7 @@ async def ops_status(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
     health = await backup_monitor.backup_health(db, settings)
+    drill_health = await restore_monitor.restore_drill_health(db, settings)
     last_runs = (
         (await db.execute(select(BackupRun).order_by(BackupRun.started_at.desc()).limit(10))).scalars().all()
     )
@@ -43,6 +44,7 @@ async def ops_status(
     alerts = await recent_alerts(limit=10)
     return {
         "backup": health.as_dict(),
+        "restore_drill": drill_health.as_dict(),
         "backup_runs": [
             {
                 "run_id": run.run_id,
@@ -59,6 +61,7 @@ async def ops_status(
             {
                 "run_id": drill.run_id,
                 "status": drill.status,
+                "source_backup": drill.source_backup,
                 "started_at": drill.started_at.isoformat(),
                 "duration_seconds": drill.duration_seconds,
                 "objects_verified": drill.objects_verified,

@@ -217,8 +217,13 @@ docker compose --profile drill run --rm restore-drill python -m app.restore_dril
 ```
 
 Compose không dùng `env_file` (xem đầu `docker-compose.yml`), nên `BACKUP_*` và `RESTORE_DRILL_*`
-được chuyển tường minh vào container `backup`/`restore-drill`; `api` chỉ nhận `BACKUP_MAX_AGE_HOURS`
-(cho metric `byvia_backup_stale`), không nhận credential S3.
+được chuyển tường minh vào container `backup`/`restore-drill`; `api` chỉ nhận các ngưỡng tuổi
+(`BACKUP_MAX_AGE_HOURS`, `RESTORE_DRILL_MAX_AGE_HOURS`, `RESTORE_DRILL_INTERVAL_HOURS`) cho metric
+`byvia_backup_stale`/`byvia_restore_drill_stale`, không nhận credential S3.
+
+Mỗi lượt drill ghi `restore_drills.source_backup` (bản backup đã kiểm chứng) và chỉ được coi là thành
+công khi `verify_restored_tree` xác nhận hash, kích thước, manifest và không có file thừa. Chưa có drill
+thành công trong `RESTORE_DRILL_MAX_AGE_HOURS` ⇒ cảnh báo `restore.drill_overdue`.
 
 - Một lượt chạy tại một thời điểm nhờ advisory lock Postgres; lượt thứ hai trả `skipped`.
 - Mỗi lượt ghi log JSON `backup.ok` / `backup.failed` và `last_status.json` trong `BACKUP_WORK_DIR`.

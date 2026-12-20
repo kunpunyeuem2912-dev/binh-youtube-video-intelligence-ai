@@ -71,13 +71,15 @@ groups:
   - name: byvia-restore-drill
     rules:
       - alert: ByviaRestoreDrillOverdue
-        expr: byvia_restore_drill_age_seconds > 8 * 24 * 3600 or byvia_restore_drill_age_seconds != byvia_restore_drill_age_seconds
+        # Dùng gauge do app tính từ drill THÀNH CÔNG gần nhất theo RESTORE_DRILL_MAX_AGE_HOURS,
+        # không hard-code ngưỡng ở đây để Prometheus và cảnh báo email/webhook cùng một nguồn.
+        expr: byvia_restore_drill_stale == 1
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "Chưa diễn tập restore trong 8 ngày (hoặc chưa từng chạy)"
-          description: "Bật `RESTORE_DRILL_ENABLED=true` hoặc chạy `python -m app.restore_drill_worker --once`."
+          summary: "Chưa diễn tập restore thành công trong ngưỡng (hoặc chưa từng chạy)"
+          description: "Vượt RESTORE_DRILL_MAX_AGE_HOURS. Kiểm tra scheduler drill rồi chạy `python -m app.restore_drill_worker --once`."
 
       - alert: ByviaRestoreDrillFailed
         expr: increase(byvia_restore_drills_total{status="failed"}[24h]) > 0

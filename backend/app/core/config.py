@@ -102,6 +102,9 @@ class Settings(BaseSettings):
     RESTORE_DRILL_WORK_DIR: str = "./var/restore-drills"
     RESTORE_DRILL_KEEP_DIRS: int = 1
     RESTORE_DRILL_ALLOW_PRODUCTION: bool = False
+    # Ngưỡng cảnh báo "drill quá hạn": mặc định 240h (10 ngày) > 1 chu kỳ 168h để chịu được
+    # một lần lỡ lịch mà không báo động giả.
+    RESTORE_DRILL_MAX_AGE_HOURS: int = 240
     MAX_UPLOAD_MB: int = 25
 
     RATE_LIMIT_PER_MINUTE: int = 120

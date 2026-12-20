@@ -109,6 +109,9 @@ class RestoreDrill(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
     run_id: Mapped[str] = mapped_column(String(40), nullable=False)
     source: Mapped[str] = mapped_column(String(300), nullable=False)
+    # Bản backup đã dùng để diễn tập (run_id, ví dụ `byvia-20261220T040609Z`) để đối chiếu
+    # ngay với `backup_runs` mà không phải suy ra từ log.
+    source_backup: Mapped[str | None] = mapped_column(String(40), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

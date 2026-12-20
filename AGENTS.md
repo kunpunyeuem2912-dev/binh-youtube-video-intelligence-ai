@@ -297,3 +297,13 @@ Lỗi thật đã gặp: `backup`/`restore-drill` thiếu `BACKUP_DESTINATION` �
 "BACKUP_DESTINATION rỗng", trong khi `tools/ops_drill.py` vẫn PASS vì gọi runner in-process với env
 tường minh. Khi thêm tính năng đọc settings mới, phải thêm cả key vào service tương ứng và cập nhật
 `tests/unit/test_compose_backup_env.py` (hoặc test audit compose tương tự).
+
+### Restore drill: chỉ `ok` + `verified` mới là bằng chứng (R-13)
+
+`restore_drills` là nguồn sự thật duy nhất cho "backup phục hồi được". Ba bất biến cần giữ:
+(1) chỉ drill `status='ok'` và `verified=true` mới làm mới tuổi/cảnh báo (`restore_monitor`,
+`byvia_restore_drill_stale`) — `failed`/`skipped` không được reset; (2) mỗi hàng phải có
+`source_backup` (migration `0013`) để đối chiếu `backup_runs.run_id`; (3) drill chỉ thành công khi
+`verify_restored_tree` xác nhận hash + kích thước + manifest nhất quán + không file thừa. Đổi một
+trong ba phải sửa cả `tests/integration/test_restore_drill.py`, `test_restore_monitor.py` và
+`test_metrics_endpoint.py`.

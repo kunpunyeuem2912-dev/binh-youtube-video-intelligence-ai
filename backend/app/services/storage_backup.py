@@ -107,6 +107,71 @@ async def verify_backup(src: str | Path) -> dict[str, Any]:
     }
 
 
+async def verify_restored_tree(src: str | Path) -> dict[str, Any]:
+    """Kiểm tra toàn vẹn **sau khi phục hồi**: không chỉ hash từng object mà cả tính đầy đủ.
+
+    `verify_backup` trả lời "object trong manifest có khớp không"; hàm này trả lời thêm
+    "bản phục hồi có đúng là bản backup đó không": manifest tự nhất quán (object_count,
+    total_bytes), không thiếu/hỏng/thừa file, tổng byte trên đĩa khớp manifest. File thừa
+    bị coi là lỗi vì nó che giấu việc tải nhầm bản hoặc lẫn dữ liệu của bản khác.
+    """
+    root = Path(src).resolve()
+    manifest = load_manifest(root)
+    declared: dict[str, dict[str, Any]] = {item["key"]: item for item in manifest["objects"]}
+    missing: list[str] = []
+    corrupted: list[str] = []
+    for key, item in declared.items():
+        path = _target_path(root, key)
+        if not path.is_file():
+            missing.append(key)
+            continue
+        data = path.read_bytes()
+        if len(data) != item["size"] or _sha256(data) != item["sha256"]:
+            corrupted.append(key)
+
+    on_disk = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and path.name != MANIFEST_NAME
+    }
+    unexpected = sorted(on_disk - set(declared))
+
+    declared_bytes = sum(int(item["size"]) for item in declared.values())
+    # Không tính manifest: manifest không tự khai báo chính nó.
+    actual_bytes = sum((root / key).stat().st_size for key in on_disk)
+    manifest_consistent = (
+        int(manifest["object_count"]) == len(declared) and int(manifest["total_bytes"]) == declared_bytes
+    )
+    ok = (
+        manifest_consistent
+        and not missing
+        and not corrupted
+        and not unexpected
+        and actual_bytes == declared_bytes
+    )
+    report = {
+        "ok": ok,
+        "object_count": len(declared),
+        "declared_bytes": declared_bytes,
+        "actual_bytes": actual_bytes,
+        "missing": missing,
+        "corrupted": corrupted,
+        "unexpected": unexpected,
+        "manifest_consistent": manifest_consistent,
+    }
+    logger.info(
+        "storage.restore_verify",
+        extra={
+            "ok": ok,
+            "objects": len(declared),
+            "missing": len(missing),
+            "corrupted": len(corrupted),
+            "unexpected": len(unexpected),
+        },
+    )
+    return report
+
+
 async def restore_storage(
     backend: StorageBackend, src: str | Path, *, verify_only: bool = False
 ) -> dict[str, Any]:

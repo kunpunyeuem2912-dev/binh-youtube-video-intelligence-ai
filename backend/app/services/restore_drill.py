@@ -28,7 +28,7 @@ from app.db.session import ROLE_WORKER, get_session_factory
 from app.models.ops import RestoreDrill
 from app.services.alerting import Alert, send_alert
 from app.services.backup_destination import download_run, list_runs, parse_destination, run_moment
-from app.services.storage_backup import verify_backup
+from app.services.storage_backup import verify_backup, verify_restored_tree
 
 logger = logging.getLogger("app.restore_drill")
 
@@ -44,6 +44,7 @@ class DrillOutcome:
     bytes_restored: int = 0
     objects_verified: int = 0
     verified: bool = False
+    source_backup: str | None = None
 
 
 def _dir_size(root: Path) -> int:
@@ -69,6 +70,7 @@ async def _record(
             RestoreDrill(
                 run_id=outcome.run_id,
                 source=outcome.source,
+                source_backup=outcome.source_backup,
                 status=outcome.status,
                 started_at=started_at,
                 finished_at=datetime.now(UTC),
@@ -130,30 +132,46 @@ async def run_restore_drill(
         return outcome.__dict__
 
     target = work_root / run_id
+    # Giữ lại bản backup đã chọn để hàng `failed` vẫn có dấu vết đối chiếu.
+    source_backup: str | None = None
     try:
         destination = parse_destination(source)
         runs = await list_runs(settings, destination)
         if not runs:
             raise RuntimeError(f"không có bản backup nào ở {source}")
         latest = runs[0]
+        source_backup = latest
         downloaded = await download_run(settings, destination, latest, target)
         report = await verify_backup(target)
+        integrity = await verify_restored_tree(target)
         size = _dir_size(target)
         duration = time.perf_counter() - started
         if not report["ok"]:
             raise RuntimeError(
                 f"backup không toàn vẹn: thiếu {len(report['missing'])}, hỏng {len(report['corrupted'])}"
             )
+        if not integrity["ok"]:
+            raise RuntimeError(
+                "dữ liệu sau restore không toàn vẹn: "
+                f"thiếu {len(integrity['missing'])}, hỏng {len(integrity['corrupted'])}, "
+                f"thừa {len(integrity['unexpected'])}, "
+                f"byte {integrity['actual_bytes']}/{integrity['declared_bytes']}, "
+                f"manifest nhất quán: {integrity['manifest_consistent']}"
+            )
         outcome = DrillOutcome(
             status="ok",
             run_id=run_id,
             source=source,
-            detail=(f"backup {latest}: {report['object_count']} object khớp SHA-256 trong {duration:.1f}s"),
+            detail=(
+                f"backup {latest}: {integrity['object_count']} object khớp SHA-256, "
+                f"{integrity['actual_bytes']} byte khớp manifest trong {duration:.1f}s"
+            ),
             duration_seconds=round(duration, 3),
             objects_restored=int(downloaded["files"]),
             bytes_restored=size,
-            objects_verified=int(report["object_count"]),
+            objects_verified=int(integrity["object_count"]),
             verified=True,
+            source_backup=latest,
         )
         logger.info(
             "restore_drill.ok",
@@ -173,6 +191,7 @@ async def run_restore_drill(
             source=source,
             detail=f"{type(exc).__name__}: {exc}"[:500],
             duration_seconds=round(duration, 3),
+            source_backup=source_backup,
         )
         logger.error("restore_drill.failed", extra={"error": outcome.detail, "source": source})
         await _alert_failure(settings, outcome)

@@ -287,6 +287,7 @@ Quy tắc:
 | RESTORE_DRILL_WORK_DIR | Thư mục tạm khi diễn tập restore | no |
 | RESTORE_DRILL_KEEP_DIRS | Số thư mục drill giữ lại | no |
 | RESTORE_DRILL_ALLOW_PRODUCTION | Cho phép diễn tập restore ở production (mặc định chặn) | no |
+| RESTORE_DRILL_MAX_AGE_HOURS | Ngưỡng cảnh báo khi chưa có drill thành công (mặc định 240h) | no |
 | GRAFANA_ADMIN_USER | Tài khoản admin Grafana (profile `obs`) | no |
 | GRAFANA_ADMIN_PASSWORD | Mật khẩu admin Grafana; rỗng = `admin` chỉ dùng cho dev, production bắt buộc đặt | yes |
 | GRAFANA_ROOT_URL | URL công khai của Grafana để sinh link trong email cảnh báo | no |

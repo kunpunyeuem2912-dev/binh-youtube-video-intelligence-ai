@@ -78,6 +78,8 @@ async def test_drill_restores_and_verifies_real_backup(tmp_path, session_factory
     assert result["verified"] is True
     assert result["objects_verified"] == len(keys)
     assert result["objects_restored"] >= len(keys)  # + manifest.json
+    assert result["source_backup"] == backup["run_id"], "phải ghi lại bản backup nguồn"
+    assert "byte khớp manifest" in result["detail"]
     assert result["duration_seconds"] >= 0
 
     async with session_factory() as session:
@@ -87,6 +89,7 @@ async def test_drill_restores_and_verifies_real_backup(tmp_path, session_factory
     assert rows[0].verified is True
     assert rows[0].objects_verified == len(keys)
     assert rows[0].duration_seconds is not None
+    assert rows[0].source_backup == backup["run_id"]
 
 
 async def test_drill_cleans_work_directory(tmp_path, session_factory):
@@ -120,6 +123,8 @@ async def test_drill_fails_when_backup_object_is_tampered(tmp_path, session_fact
     assert row.status == "failed"
     assert row.verified is False
     assert row.error and "toàn vẹn" in row.error
+    assert row.source_backup == backup["run_id"], "hàng failed vẫn phải có dấu vết bản backup đã kiểm tra"
+    assert result["source_backup"] == backup["run_id"]
 
 
 async def test_drill_fails_when_no_backup_exists(tmp_path, session_factory):

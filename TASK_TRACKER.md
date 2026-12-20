@@ -852,3 +852,92 @@ restore trong `finally`, bằng chứng toàn vẹn nằm ở `restore_drills` +
    "BACKUP_DESTINATION rỗng"; đã ghi rõ trong README + checklist, chưa đổi default (tránh backup ngoài ý muốn).
 3. `restore_drills` chỉ lưu kết quả, không lưu đường dẫn bản backup đã dùng để đối chiếu nhanh.
 4. Chưa có cảnh báo khi `restore_drills` không có bản `ok` trong N ngày (mới có cảnh báo backup cũ).
+
+---
+
+## 22. Phase 7 Milestone 4 — Cảnh báo drill quá hạn, dấu vết backup nguồn, kiểm tra toàn vẹn sau restore (2026-12-20)
+
+### 22.1 Phạm vi
+
+| # | Yêu cầu | Cách làm |
+|---|---|---|
+| 1 | Cảnh báo khi restore drill quá hạn | `app/services/restore_monitor.py` + `RESTORE_DRILL_MAX_AGE_HOURS` (mặc định 240h) + metric `byvia_restore_drill_stale` + gọi trong scheduler drill và Prometheus rule |
+| 2 | `source_backup` trong `restore_drills` | migration `0013`, cột `varchar(40)`, ghi cả lượt `ok` và `failed`, expose ở `/admin/ops/status` |
+| 3 | Kiểm tra toàn vẹn dữ liệu sau restore | `storage_backup.verify_restored_tree`: hash từng object + kích thước + manifest tự nhất quán + không file thừa + tổng byte khớp |
+| 4 | Test | 14 test mới/sửa (unit + integration, không mock storage/DB) |
+| 5 | Chạy lại Workflow Drill trên staging | 20/20 PASS + backup/restore/scheduler thật |
+| 6 | Báo cáo | mục này + log + CI |
+
+### 22.2 Chi tiết kỹ thuật
+
+**Cảnh báo quá hạn**
+
+- Chỉ drill `status='ok'` **và** `verified=true` mới tính là "đã kiểm chứng"; `failed`/`skipped`/`verified=false`
+  không làm mới tuổi (nếu không, một drill lỗi sẽ che mất việc chưa có lần thành công nào).
+- Bảng trống ⇒ tuổi "không xác định" ⇒ vẫn cảnh báo (`restore.drill_overdue`, severity `warning`).
+- Gọi ở 3 nơi: sau mỗi lượt trong `restore_drill_worker.main_loop`, qua metric `/metrics` (Prometheus),
+  và `/admin/ops/status` trả `restore_drill` health để admin thấy ngay.
+- Prometheus rule `ByviaRestoreDrillOverdue` đổi từ biểu thức hard-code "8 ngày" sang
+  `byvia_restore_drill_stale == 1` — Prometheus và cảnh báo email/webhook dùng **cùng một nguồn**.
+
+**`source_backup`**
+
+- Migration `0013_restore_drill_source_backup.py`: `ADD COLUMN IF NOT EXISTS source_backup varchar(40)`
+  + siết `OWNER TO app_migrator` như 0012. Quyền là mức bảng nên `app_worker` INSERT được ngay.
+- `DrillOutcome.source_backup` được gán ngay sau khi chọn bản backup mới nhất, nên cả hàng `failed`
+  cũng biết đã kiểm tra **bản nào**.
+
+**Toàn vẹn sau restore**
+
+`verify_restored_tree(root)` trả `{ok, object_count, declared_bytes, actual_bytes, missing, corrupted,
+unexpected, manifest_consistent}`. Drill fail (kèm lý do) nếu: thiếu/hỏng object, có file thừa,
+`object_count`/`total_bytes` trong manifest không khớp danh sách object, hoặc tổng byte trên đĩa lệch.
+`manifest.json` không tự khai báo chính nó nên không tính vào tổng byte.
+
+### 22.3 Kiểm thử (thực tế)
+
+| Lệnh | Kết quả |
+|---|---|
+| `pytest` toàn bộ | **450 passed, 11 skipped** (142 s) — trước milestone: 436 passed |
+| `tests/unit/test_restore_integrity.py` (mới) | 5 test: ok / thiếu file / hỏng hash / file thừa / manifest không nhất quán |
+| `tests/integration/test_restore_monitor.py` (mới) | 6 test: chưa có drill, mới, cũ, `failed`/`verified=false`/`skipped` không reset tuổi, gửi + ghi `alert_deliveries`, không cảnh báo khi mới |
+| `tests/integration/test_restore_drill.py` | thêm assert `source_backup` cho lượt `ok` và `failed`, assert detail có "byte khớp manifest" |
+| `tests/integration/test_metrics_endpoint.py` | thêm 3 test: `byvia_restore_drill_stale` = 1 khi chưa có drill thành công, = 0 sau drill mới, vẫn = 1 khi chỉ có drill `failed` |
+| `tests/unit/test_compose_backup_env.py` | thêm `RESTORE_DRILL_MAX_AGE_HOURS` cho `restore-drill` và `api` |
+| `ruff` + `ruff format` + `mypy` | sạch (150 file, 73 source) |
+| `check_docs_consistency` | **3045 kiểm tra, nhất quán** |
+
+### 22.4 Bằng chứng trên staging (dựng lại image, migration 0013)
+
+```
+$ docker compose run --rm migrate
+INFO  [alembic.runtime.migration] Running upgrade 0012 -> 0013, Thêm `restore_drills.source_backup` ...
+$ psql -c "select version_num from alembic_version"      -> 0013
+$ psql -c "\d restore_drills" | grep source_backup        -> source_backup | character varying(40)
+```
+
+```
+$ docker compose --profile backup run --rm backup python -m app.backup_worker --once
+ok: /backup/byvia-20261220T043134Z
+$ docker compose --profile drill run --rm restore-drill python -m app.restore_drill_worker --once
+{"logger": "app.storage_backup", "message": "storage.restore_verify"}
+{"logger": "app.restore_drill", "message": "restore_drill.ok"}
+ok: backup byvia-20261220T043134Z: 3 object khớp SHA-256, 23425 byte khớp manifest trong 0.0s
+```
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `restore_drills` (lượt `--once`) | `drill-20261220T043138Z` · `source_backup=byvia-20261220T043134Z` · `ok` · `objects_verified=3` · `verified=t` |
+| `restore_drills` (scheduler thật, `up -d restore-drill`) | `drill-20261220T043815Z` · `source_backup=byvia-20261220T043516Z` · `ok` · `objects_verified=4` · `verified=t`; log `restore_drill.scheduler_started` + `storage.restore_verify` |
+| `/metrics` | `byvia_restore_drill_stale 0`, `byvia_restore_drill_last_success_age_seconds 7.3` |
+| Cảnh báo quá hạn (mô phỏng `now = +30 ngày`, DB thật) | `HEALTH: {stale: True, last_success_backup: 'byvia-20261220T043134Z', max_age_hours: 240}` → `ALERT: {key: 'restore.drill_overdue', sent: True, channels: {console: {ok: True}}}`; hàng `alert_deliveries` ghi `restore.drill_overdue` / `console` / `warning` / `ok=t` (hàng mô phỏng có `created_at` tương lai nên đã xoá sau khi lấy bằng chứng) |
+| Workflow drill đầy đủ (`tools/ops_drill.py`) | **20 PASS / 0 FAIL**, báo cáo `/tmp/ops-drill-report-2.json` |
+| BK-3 với code mới | `verify ok + restored 4 object, SHA-256 khớp manifest` |
+| Prometheus rule | `ByviaRestoreDrillOverdue` có expr `byvia_restore_drill_stale == 1` (parse YAML OK) |
+
+### 22.5 Tồn đọng
+
+1. `ops-drill.yml` vẫn chưa chạy được trên runner GitHub (workflow phải nằm trên default branch) — chờ quyết định merge.
+2. `restore_drills` chưa lưu `manifest_created_at`/`object_count` gốc để đối chiếu độc lập với `backup_runs`.
+3. Chưa có endpoint/CLI "drill ngay" cho admin (hiện phải `docker compose run ... --once`).
+4. Cảnh báo `restore.drill_overdue` dùng cooldown chung `ALERT_COOLDOWN_MINUTES` (30 phút), phù hợp hiện tại nhưng nên tách ngưỡng nếu số kênh tăng.

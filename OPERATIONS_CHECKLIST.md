@@ -218,7 +218,7 @@ Nếu `byvia-api` không `up`: kiểm tra container `api`, `GET /metrics` trực
 | `ByviaBackupStale` | backup quá cũ hoặc chưa có bản nào | `docker compose --profile backup run --rm backup python -m app.backup_worker --once` |
 | `ByviaBackupFailures` | có lượt backup lỗi trong 1h | Đọc `backup_runs.error`, log `backup.failed`; sửa nguyên nhân rồi chạy lại |
 | `ByviaBackupSlow` | lượt gần nhất > 30 phút | Kiểm tra dung lượng và băng thông tới đích ngoài |
-| `ByviaRestoreDrillOverdue` | chưa diễn tập restore 8 ngày | Bật `RESTORE_DRILL_ENABLED=true` hoặc chạy drill tay |
+| `ByviaRestoreDrillOverdue` | `byvia_restore_drill_stale == 1` (chưa có drill thành công trong `RESTORE_DRILL_MAX_AGE_HOURS`, mặc định 240h) | Bật `RESTORE_DRILL_ENABLED=true`, kiểm tra đích backup rồi chạy drill tay |
 | `ByviaRestoreDrillFailed` | drill thất bại trong 24h | **Coi là sự cố dữ liệu**: kiểm tra bản backup, chạy `tools/restore_storage.py --verify-only` |
 | `ByviaApiHighErrorRate` | >5% request 5xx trong 10 phút | Xem log `http.request` theo `status`/`route`, log exception |
 | `ByviaApiSlowP95` | p95 > 1.5s | So `byvia_db_probe_duration_seconds`, storage probe, AI gateway |

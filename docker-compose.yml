@@ -119,8 +119,10 @@ services:
       AUTH_DATABASE_URL: "postgresql+asyncpg://app_auth:${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       # Cố ý rỗng: API không được có credential migration
       MIGRATION_DATABASE_URL: ""
-      # API đọc tuổi backup cho /ops và metric byvia_backup_stale (không cần credential S3)
+      # API đọc tuổi backup/drill cho /ops và metric *_stale (không cần credential S3)
       BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-30}"
+      RESTORE_DRILL_MAX_AGE_HOURS: "${RESTORE_DRILL_MAX_AGE_HOURS:-240}"
+      RESTORE_DRILL_INTERVAL_HOURS: "${RESTORE_DRILL_INTERVAL_HOURS:-168}"
     ports:
       - "8000:8000"
     volumes:
@@ -212,6 +214,7 @@ services:
       RESTORE_DRILL_INTERVAL_HOURS: "${RESTORE_DRILL_INTERVAL_HOURS:-168}"
       RESTORE_DRILL_KEEP_DIRS: "${RESTORE_DRILL_KEEP_DIRS:-1}"
       RESTORE_DRILL_ALLOW_PRODUCTION: "${RESTORE_DRILL_ALLOW_PRODUCTION:-false}"
+      RESTORE_DRILL_MAX_AGE_HOURS: "${RESTORE_DRILL_MAX_AGE_HOURS:-240}"
       # Drill đọc lại đúng đích backup đã cấu hình (rỗng ⇒ drill fail, không im lặng bỏ qua)
       BACKUP_DESTINATION: "${BACKUP_DESTINATION:-}"
       BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"

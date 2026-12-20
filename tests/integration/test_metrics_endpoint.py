@@ -21,6 +21,8 @@ REQUIRED_METRICS = (
     "byvia_restore_drill_last_objects_verified",
     "byvia_restore_drills_total",
     "byvia_restore_drill_age_seconds",
+    "byvia_restore_drill_last_success_age_seconds",
+    "byvia_restore_drill_stale",
 )
 
 
@@ -194,3 +196,46 @@ async def test_metrics_keeps_responding_when_database_is_unreachable(client):
     assert by_name["byvia_metrics_db_error"].value == 1.0
     # Không bịa số 0 cho số liệu backup khi không đọc được DB
     assert "byvia_backup_age_seconds" not in by_name
+
+
+async def _insert_drill(status: str, started_at: datetime, *, verified: bool = True) -> str:
+    from tests.conftest import admin_connection
+
+    run_id = f"drill-{uuid.uuid4().hex[:12]}"
+    conn = await admin_connection()
+    try:
+        await conn.execute(
+            "INSERT INTO restore_drills (run_id, source, source_backup, status, started_at, "
+            "finished_at, duration_seconds, objects_restored, bytes_restored, objects_verified, verified) "
+            "VALUES ($1, 'file:///backup', 'byvia-20261220T040609Z', $2, $3, $4, 1.0, 3, 2048, 3, $5)",
+            run_id,
+            status,
+            started_at,
+            started_at + timedelta(seconds=1),
+            verified,
+        )
+    finally:
+        await conn.close()
+    return run_id
+
+
+async def test_metrics_marks_drill_stale_when_no_successful_drill(client):
+    body = (await client.get("/metrics")).text
+    assert _sample(body, "byvia_restore_drill_stale") == 1.0, "chưa có drill thành công thì phải stale"
+
+
+async def test_metrics_drill_not_stale_after_recent_success(client):
+    await _insert_drill("ok", datetime.now(UTC) - timedelta(hours=2))
+
+    body = (await client.get("/metrics")).text
+    assert _sample(body, "byvia_restore_drill_stale") == 0.0
+    age = _sample(body, "byvia_restore_drill_last_success_age_seconds")
+    assert age is not None and 7100 < age < 7400
+
+
+async def test_metrics_drill_stale_ignores_failed_drill(client):
+    await _insert_drill("ok", datetime.now(UTC) - timedelta(days=11))
+    await _insert_drill("failed", datetime.now(UTC) - timedelta(minutes=1), verified=False)
+
+    body = (await client.get("/metrics")).text
+    assert _sample(body, "byvia_restore_drill_stale") == 1.0, "drill thất bại không làm mới tuổi"

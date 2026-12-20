@@ -14,7 +14,8 @@ Metric chính:
 - `byvia_backup_last_run_seconds{phase="duration|started|finished"}`.
 - `byvia_backup_last_object_count`, `byvia_backup_last_total_bytes`.
 - `byvia_restore_drill_age_seconds`, `byvia_restore_drill_duration_seconds{result=...}`,
-  `byvia_restore_drill_last_objects_verified`, `byvia_restore_drill_failures_total`.
+  `byvia_restore_drill_last_objects_verified`, `byvia_restore_drill_failures_total`,
+  `byvia_restore_drill_last_success_age_seconds`, `byvia_restore_drill_stale`.
 - `byvia_alert_deliveries_total{channel,ok}` và `byvia_alert_last_delivery_age_seconds`.
 - `byvia_db_up`, `byvia_db_probe_duration_seconds`: probe `SELECT 1` ngay tại lần scrape.
 - `byvia_storage_up`, `byvia_storage_probe_duration_seconds`: probe storage (có cache
@@ -208,6 +209,38 @@ async def _db_samples(db: AsyncSession, settings: Settings, moment: datetime) ->
             "Số lượt diễn tập restore thất bại.",
             "counter",
             float(drill_counts.get("failed", 0)),
+        )
+    )
+
+    last_success_drill = (
+        await db.execute(
+            select(RestoreDrill)
+            .where(RestoreDrill.status == "ok", RestoreDrill.verified.is_(True))
+            .order_by(RestoreDrill.started_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    success_age = (
+        math.nan
+        if last_success_drill is None
+        else max(0.0, (moment - last_success_drill.started_at).total_seconds())
+    )
+    samples.append(
+        MetricSample(
+            "byvia_restore_drill_last_success_age_seconds",
+            "Tuổi lần diễn tập restore THÀNH CÔNG gần nhất (giây); NaN nếu chưa có.",
+            "gauge",
+            success_age,
+        )
+    )
+    # Chưa từng có drill thành công cũng là "quá hạn": 0 không được che mất sự cố.
+    drill_max_age = float(settings.RESTORE_DRILL_MAX_AGE_HOURS * 3600)
+    samples.append(
+        MetricSample(
+            "byvia_restore_drill_stale",
+            "1 nếu chưa có diễn tập restore thành công trong RESTORE_DRILL_MAX_AGE_HOURS.",
+            "gauge",
+            1.0 if math.isnan(success_age) or success_age > drill_max_age else 0.0,
         )
     )
 

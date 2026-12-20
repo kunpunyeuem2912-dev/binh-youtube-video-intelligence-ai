@@ -37,6 +37,7 @@ Nguồn: `backend/app/services/metrics.py` (tính từ DB thật khi scrape) và
 | Sẵn sàng | `byvia_db_up`, `byvia_storage_up`, `byvia_metrics_db_error` | Probe `SELECT 1` + probe storage (có cache) ngay tại lần scrape |
 | Độ trễ phụ thuộc | `byvia_db_probe_duration_seconds`, `byvia_storage_probe_duration_seconds` | Thời gian probe |
 | Backup | `byvia_backup_age_seconds`, `byvia_backup_stale`, `byvia_backup_runs_total{status}`, `byvia_backup_failures_total`, `byvia_backup_last_run_duration_seconds`, `byvia_backup_duration_total_seconds{status}`, `byvia_backup_bytes_total{status}`, `byvia_backup_objects_total{status}` | Tuổi backup, số lượt, khối lượng, thời lượng |
+| Restore drill | `byvia_restore_drill_age_seconds`, `byvia_restore_drill_last_success_age_seconds`, `byvia_restore_drill_stale`, `byvia_restore_drills_total{status}`, `byvia_restore_drill_failures_total`, `byvia_restore_drill_last_objects_verified` | Tuổi drill thành công (chỉ `ok` + `verified`), cờ quá hạn, số object đã xác minh |
 | Restore drill | `byvia_restore_drill_age_seconds`, `byvia_restore_drills_total{status}`, `byvia_restore_drill_last_duration_seconds{result}`, `byvia_restore_drill_duration_total_seconds{status}`, `byvia_restore_drill_last_objects_verified` | Diễn tập phục hồi và số object khớp SHA-256 |
 | API | `byvia_http_requests_total{method,route,status}`, `byvia_http_request_duration_seconds{method,route}` (histogram), `byvia_http_in_flight`, `byvia_http_metrics_overflow_series`, `byvia_http_metrics_enabled{workers}` | Lưu lượng, độ trễ, bão hoà, trần cardinality, chế độ metric |
 | Cảnh báo | `byvia_alert_deliveries_total{channel,ok}`, `byvia_alert_failures_total`, `byvia_alert_last_delivery_age_seconds` | Kênh cảnh báo của ứng dụng có gửi được không |
@@ -74,7 +75,7 @@ không khởi động, kèm hướng dẫn. Hai lựa chọn hợp lệ:
 | `ByviaBackupStale` | `byvia_backup_stale == 1` trong 15m | critical |
 | `ByviaBackupFailures` | có lượt `failed` trong 1h | warning |
 | `ByviaBackupSlow` | lượt gần nhất > 30 phút | warning |
-| `ByviaRestoreDrillOverdue` | tuổi drill > 8 ngày hoặc chưa từng chạy | warning |
+| `ByviaRestoreDrillOverdue` | `byvia_restore_drill_stale == 1`: chưa có drill **thành công** trong `RESTORE_DRILL_MAX_AGE_HOURS` (mặc định 240h) hoặc chưa từng chạy | warning |
 | `ByviaRestoreDrillFailed` | có drill `failed` trong 24h | critical |
 | `ByviaApiHighErrorRate` | tỉ lệ 5xx > 5% trong 10m | warning |
 | `ByviaApiSlowP95` | p95 > 1.5s trong 10m | warning |

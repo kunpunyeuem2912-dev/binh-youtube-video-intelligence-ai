@@ -33,6 +33,7 @@ RESTORE_KEYS = (
     "RESTORE_DRILL_INTERVAL_HOURS",
     "RESTORE_DRILL_KEEP_DIRS",
     "RESTORE_DRILL_ALLOW_PRODUCTION",
+    "RESTORE_DRILL_MAX_AGE_HOURS",
     "BACKUP_DESTINATION",
     "BACKUP_S3_ACCESS_KEY",
     "BACKUP_S3_SECRET_KEY",
@@ -65,5 +66,6 @@ def test_restore_drill_receives_destination_and_restore_settings():
 def test_api_only_gets_age_threshold_not_backup_credentials():
     env = _environment(_services()["api"])
     assert "BACKUP_MAX_AGE_HOURS" in env
+    assert "RESTORE_DRILL_MAX_AGE_HOURS" in env
     for secret_key in ("BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY", "BACKUP_DESTINATION"):
         assert secret_key not in env, f"api không cần {secret_key} (least privilege)"
