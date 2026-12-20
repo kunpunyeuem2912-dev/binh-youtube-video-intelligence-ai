@@ -379,3 +379,46 @@ không tắt versioning.
 - Máy staging tự quản: dùng cron/systemd timer gọi `python3 tools/ops_drill.py --report <path>`
   với cùng điều kiện (stack đang chạy, `.env` đã có).
 - Không chạy diễn tập trên production. Diễn tập xong phải xoá dữ liệu tạm (`--only BK` tạo file trong `backups/`).
+
+### 8.11.1 Chạy drill ngay trên staging (không cần GitHub Actions)
+
+GitHub chỉ đăng ký workflow từ **default branch**, nên khi `ops-drill.yml` còn ở nhánh feature thì
+`workflow_dispatch` trả 404 và `schedule` không chạy. Chạy trực tiếp trên máy staging bằng đúng các bước:
+
+```bash
+docker compose up -d db && docker compose up -d migrate
+docker compose up -d api worker
+until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/ready)" = "200" ]; do sleep 2; done
+python3 tools/ops_drill.py --report ops-drill-report.json     # 20 hạng mục BK/SEC/RDY/FR
+python3 tools/ops_drill.py --only BK,RDY                      # chạy nhanh một nhóm
+```
+
+Kết quả thật ngày 2026-12-20 (stack dựng từ image build tại chỗ, 108 giây): **20 PASS / 0 FAIL**
+— xem `TASK_TRACKER.md` §21.
+
+### 8.11.2 Diễn tập restore tự động (scheduler thật trong container)
+
+```bash
+# .env phải có BACKUP_ENABLED=true và BACKUP_DESTINATION=file:///backup (hoặc s3://bucket/prefix)
+docker compose --profile backup run --rm backup python -m app.backup_worker --once
+docker compose --profile drill  run --rm restore-drill python -m app.restore_drill_worker --once
+```
+
+Kỳ vọng: `ok: /backup/byvia-<ts>` và `ok: backup byvia-<ts>: N object khớp SHA-256`. Kiểm tra dấu vết:
+
+```bash
+docker compose exec -T db psql -U postgres -d byvia -c \
+  "select run_id,status,destination_kind,object_count,total_bytes,error from backup_runs order by started_at desc limit 3;"
+docker compose exec -T db psql -U postgres -d byvia -c \
+  "select run_id,status,source,objects_verified,verified from restore_drills order by started_at desc limit 3;"
+```
+
+Drill tự xoá bản restore sau khi verify (`shutil.rmtree` trong `finally`) — volume `byvia_restore-drills`
+rỗng là **bình thường**; bằng chứng toàn vẹn nằm ở `restore_drills.verified` và manifest của bản backup.
+
+Restore thủ công phải trỏ đích trống, vì `tools/restore_storage.py` ghi vào `STORAGE_LOCAL_DIR`:
+
+```bash
+STORAGE_LOCAL_DIR=/tmp/restore-check python3 tools/restore_storage.py --src backups-offsite/<run_id>
+STORAGE_LOCAL_DIR=/tmp/restore-check python3 tools/restore_storage.py --src backups-offsite/<run_id> --verify-only
+```

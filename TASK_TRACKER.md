@@ -754,3 +754,101 @@ Worktree tạm và branch `phase-7-standalone` đã được xoá; `main` và PR
 | PR #3, lần 2 | `81eb54a` | **4/4 xanh**: Docs consistency, Security (bandit + pip-audit), Backend (lint + tests), Secret scan (gitleaks) |
 
 Bài học: ví dụ tài liệu cũng bị quét secret — không viết `-u user:password` thật trong docs, dùng biến.
+
+---
+
+## 21. Phase 7 — Diễn tập thật trên staging (2026-12-20)
+
+### 21.1 Bối cảnh
+
+Chủ dự án xác nhận chạy drill trên staging trước khi làm tiếp. Trạng thái lúc bắt đầu: branch
+`phase-7-operational-excellence` @ `d22c85f` sạch; PR #2 (`phase-4-frontend-runtime-hardening` @
+`e7fda74`) và PR #3 (draft) không bị chạm; docker daemon tắt sau khi sandbox restart nên stack
+phải dựng lại từ đầu (không có image/volume cũ).
+
+### 21.2 Ràng buộc phát hiện: không thể `workflow_dispatch` từ nhánh feature
+
+GitHub chỉ đăng ký workflow nằm trên **default branch**. `ops-drill.yml` chỉ có trên nhánh Phase 7:
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `GET /actions/workflows` | chỉ thấy `CI` (`.github/workflows/ci.yml`) |
+| `GET /actions/workflows/ops-drill.yml/runs` | `total_count: null` (workflow không tồn tại với GitHub) |
+| `POST /actions/workflows/ops-drill.yml/dispatches` (ref = nhánh Phase 7) | **404** |
+
+⇒ Drill được chạy **trực tiếp trên staging cục bộ** bằng đúng chuỗi bước của workflow. Muốn chạy qua
+GitHub phải merge vào `main` — việc chủ dự án chưa cho phép.
+
+### 21.3 Kết quả drill: 20 PASS / 0 FAIL (108 giây)
+
+Stack: `db` (postgres:16-alpine) + `migrate` (0012) + `api` + `worker`, image build tại chỗ, `/health/ready` = 200.
+
+| Mã | Hạng mục | Bằng chứng thật |
+|---|---|---|
+| BK-0 | Tạo dữ liệu thật trước backup | analysis `19519846-876e-48ec-ae82-7deedff57445` completed |
+| BK-1 | Backup một lượt ra đích ngoài | `byvia-20261220T040157Z`: 1 object, 7781 byte |
+| BK-2 | Toàn vẹn SHA-256 vs manifest | 1 object khớp |
+| BK-3 | Restore trên DEV + so SHA-256 | verify ok, restored 1 object khớp manifest |
+| BK-4 | Retention xoá bản quá hạn | run `2025-01-01` bị xoá, run trong hạn giữ nguyên |
+| BK-5 | Backup sang S3 có SSE | 2 object trên `byvia-ops-drill`, `SSE=AES256` |
+| SEC-1 | Quyền và dấu vết `.env` | mode `0o600`, không tracked |
+| SEC-2 | Không lộ secret trong log | quét 4 secret trên log api/worker/db: không lộ |
+| SEC-3 | Xoay `SECRET_KEY` | token cũ → 401, đăng nhập lại → 200, khôi phục OK |
+| SEC-4 | Xoay mật khẩu role DB | mật khẩu cũ bị từ chối, mật khẩu mới OK, API ready sau xoay |
+| SEC-5 | Xoay `RLS_SIGNING_KEY` | chưa đồng bộ → fail closed; đồng bộ → thấy lại dữ liệu |
+| SEC-6 | Xoay khoá mã hoá token OAuth | keyring v1 đọc token cũ, v2 mã hoá token mới |
+| RDY-1 | Readiness 3 tầng khi khoẻ | 200, `migrations: 0012`, `storage: ok` |
+| RDY-2 | Readiness khi DB dừng | 503 `database=error`, DB lên lại → 200 |
+| RDY-3 | Readiness khi bucket không tồn tại | 503 `storage=error` (nêu tên bucket) |
+| RDY-4 | Readiness khi S3 endpoint không tới được | 503 `storage=error` có detail |
+| FR-1 | Worker dừng/khởi động lại | job chờ → hoàn tất 10/10 agent sau khi worker lên |
+| FR-2 | Storage lỗi khi đọc báo cáo | 503 `STORAGE_UNAVAILABLE` (không phải 404) |
+| FR-3 | Backup lỗi: log + cảnh báo | exit 1, log `backup.failed`, alert `email.console` |
+| FR-4 | Backup lỗi: email SMTP thật | email thật qua SMTP drill, subject `[Binh YouTube Video Intelligence AI] Backup thất bại — byvia-20261220T040334Z` |
+
+### 21.4 Khiếm khuyết thật do drill phát hiện: compose thiếu biến backup/restore
+
+Chạy scheduler thật trong container (`restore_drill_worker --once`) → **fail**:
+
+```
+failed: StorageError: BACKUP_DESTINATION rỗng
+```
+
+Nguyên nhân: `docker-compose.yml` cố ý không dùng `env_file`, và `backup`/`restore-drill` **không khai
+báo** `BACKUP_*`/`RESTORE_DRILL_*` trong `environment`, nên container không bao giờ thấy cấu hình từ
+`.env` — backup định kỳ và drill tự động luôn fail dù `.env` đúng. Drill 20 hạng mục không bắt được vì
+các check BK gọi runner in-process với env tường minh.
+
+Đã sửa (tối thiểu, đúng least privilege):
+
+| Service | Bổ sung |
+|---|---|
+| `backup` | `BACKUP_ENABLED`, `BACKUP_INTERVAL_HOURS`, `BACKUP_DESTINATION`, `BACKUP_RETENTION_DAYS`, `BACKUP_ALERT_EMAIL`, `BACKUP_MAX_AGE_HOURS`, `BACKUP_S3_{REGION,ENDPOINT,ACCESS_KEY,SECRET_KEY,SSE}` |
+| `restore-drill` | `RESTORE_DRILL_{INTERVAL_HOURS,KEEP_DIRS,ALLOW_PRODUCTION}`, `BACKUP_DESTINATION`, `BACKUP_S3_*` |
+| `api` | chỉ `BACKUP_MAX_AGE_HOURS` (metric `byvia_backup_stale`); **không** credential S3 |
+
+Chống tái phát: `tests/unit/test_compose_backup_env.py` (3 test audit YAML compose).
+
+### 21.5 Kiểm chứng backup/restore/toàn vẹn sau khi sửa (thật)
+
+| Bước | Kết quả |
+|---|---|
+| `backup --once` trong container | `ok: /backup/byvia-20261220T040609Z` (3 object, 23 425 byte) |
+| `restore-drill --once` trong container | `ok: backup byvia-20261220T040609Z: 3 object khớp SHA-256 trong 0.0s` |
+| `backup_runs` | `byvia-20261220T040609Z ok file 3 23425` (2 bản `failed` trước đó giữ nguyên làm dấu vết) |
+| `restore_drills` | `drill-20261220T040613Z ok file:///backup objects_verified=3 verified=t` |
+| Hash bản backup vs `storage` volume | 3/3 **MATCH** (SHA-256) |
+| Restore thủ công `tools/restore_storage.py` | `ok: true, restored: 3`; 3/3 file khớp manifest SHA-256 |
+| Manifest 3 bản backup cũ hơn (`byvia-20261219*`) | 10/10 object khớp SHA-256 (kiểm bằng `hashlib`, độc lập code drill) |
+| Metric | `byvia_backup_age_seconds 34.8`, `byvia_backup_runs_total{status="ok"} 4` |
+
+Ghi chú: volume `byvia_restore-drills` rỗng sau drill là **đúng thiết kế** — `run_restore_drill` xoá bản
+restore trong `finally`, bằng chứng toàn vẹn nằm ở `restore_drills` + manifest.
+
+### 21.6 Tồn đọng sau Phase 7 Milestone 3
+
+1. Workflow `ops-drill.yml` chưa từng chạy trên runner GitHub (chỉ chạy được sau khi vào `main`).
+2. `.env.example` để `BACKUP_ENABLED=false`/`BACKUP_DESTINATION=` rỗng — người mới sẽ gặp đúng lỗi
+   "BACKUP_DESTINATION rỗng"; đã ghi rõ trong README + checklist, chưa đổi default (tránh backup ngoài ý muốn).
+3. `restore_drills` chỉ lưu kết quả, không lưu đường dẫn bản backup đã dùng để đối chiếu nhanh.
+4. Chưa có cảnh báo khi `restore_drills` không có bản `ok` trong N ngày (mới có cảnh báo backup cũ).

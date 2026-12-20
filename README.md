@@ -211,7 +211,14 @@ docker compose --profile backup up -d backup
 
 # Chạy một lượt (cron ngoài, systemd timer, GitHub Actions...):
 docker compose --profile backup run --rm backup python -m app.backup_worker --once
+
+# Diễn tập restore tự động một lượt (đọc lại đúng BACKUP_DESTINATION rồi verify SHA-256):
+docker compose --profile drill run --rm restore-drill python -m app.restore_drill_worker --once
 ```
+
+Compose không dùng `env_file` (xem đầu `docker-compose.yml`), nên `BACKUP_*` và `RESTORE_DRILL_*`
+được chuyển tường minh vào container `backup`/`restore-drill`; `api` chỉ nhận `BACKUP_MAX_AGE_HOURS`
+(cho metric `byvia_backup_stale`), không nhận credential S3.
 
 - Một lượt chạy tại một thời điểm nhờ advisory lock Postgres; lượt thứ hai trả `skipped`.
 - Mỗi lượt ghi log JSON `backup.ok` / `backup.failed` và `last_status.json` trong `BACKUP_WORK_DIR`.

@@ -288,3 +288,12 @@ Google OAuth, AI gateway, video engine). Việc kỹ thuật còn nợ: bật my
     `apply` lên bucket thật phải có phê duyệt của chủ dự án — mặc định chỉ chạy `plan`/`verify`.
 42. **Workflow `Ops drill (staging)`** chạy theo lịch (02:00 UTC thứ Hai) trên runner GitHub, dựng stack bằng
     `docker compose` và chạy `tools/ops_drill.py`. Đừng thêm bước gọi dịch vụ trả phí vào workflow này.
+
+### Compose không dùng `env_file` ⇒ biến phải khai báo tường minh (R-12)
+
+`docker-compose.yml` cố ý không dùng `env_file: .env` để tránh đẩy secret vào mọi container. Hệ quả:
+biến nào không nằm trong `environment` của service thì container **không thấy**, dù `.env` có giá trị.
+Lỗi thật đã gặp: `backup`/`restore-drill` thiếu `BACKUP_DESTINATION` ⇒ scheduler fail mỗi lượt với
+"BACKUP_DESTINATION rỗng", trong khi `tools/ops_drill.py` vẫn PASS vì gọi runner in-process với env
+tường minh. Khi thêm tính năng đọc settings mới, phải thêm cả key vào service tương ứng và cập nhật
+`tests/unit/test_compose_backup_env.py` (hoặc test audit compose tương tự).

@@ -119,6 +119,8 @@ services:
       AUTH_DATABASE_URL: "postgresql+asyncpg://app_auth:${APP_AUTH_DB_PASSWORD:-app_auth_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       # Cố ý rỗng: API không được có credential migration
       MIGRATION_DATABASE_URL: ""
+      # API đọc tuổi backup cho /ops và metric byvia_backup_stale (không cần credential S3)
+      BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-30}"
     ports:
       - "8000:8000"
     volumes:
@@ -167,6 +169,19 @@ services:
       WORKER_DATABASE_URL: "postgresql+asyncpg://app_worker:${APP_WORKER_DB_PASSWORD:-app_worker_dev_password}@db:5432/${POSTGRES_DB:-byvia}"
       MIGRATION_DATABASE_URL: ""
       BACKUP_WORK_DIR: "/app/var/backups"
+      # Compose không dùng env_file (xem đầu file) nên phải chuyển từng biến vào container,
+      # nếu không backup_worker luôn thấy BACKUP_DESTINATION rỗng và fail mỗi lượt.
+      BACKUP_ENABLED: "${BACKUP_ENABLED:-false}"
+      BACKUP_INTERVAL_HOURS: "${BACKUP_INTERVAL_HOURS:-24}"
+      BACKUP_DESTINATION: "${BACKUP_DESTINATION:-}"
+      BACKUP_RETENTION_DAYS: "${BACKUP_RETENTION_DAYS:-14}"
+      BACKUP_ALERT_EMAIL: "${BACKUP_ALERT_EMAIL:-}"
+      BACKUP_MAX_AGE_HOURS: "${BACKUP_MAX_AGE_HOURS:-30}"
+      BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      BACKUP_S3_ACCESS_KEY: "${BACKUP_S3_ACCESS_KEY:-}"
+      BACKUP_S3_SECRET_KEY: "${BACKUP_S3_SECRET_KEY:-}"
+      BACKUP_S3_SSE: "${BACKUP_S3_SSE:-AES256}"
     volumes:
       # Đọc đúng dữ liệu worker đã ghi (cùng volume) và ghi bản tạm trước khi đẩy đi
       - storage:/app/var/storage
@@ -194,6 +209,16 @@ services:
       MIGRATION_DATABASE_URL: ""
       RESTORE_DRILL_ENABLED: "true"
       RESTORE_DRILL_WORK_DIR: "/app/var/restore-drills"
+      RESTORE_DRILL_INTERVAL_HOURS: "${RESTORE_DRILL_INTERVAL_HOURS:-168}"
+      RESTORE_DRILL_KEEP_DIRS: "${RESTORE_DRILL_KEEP_DIRS:-1}"
+      RESTORE_DRILL_ALLOW_PRODUCTION: "${RESTORE_DRILL_ALLOW_PRODUCTION:-false}"
+      # Drill đọc lại đúng đích backup đã cấu hình (rỗng ⇒ drill fail, không im lặng bỏ qua)
+      BACKUP_DESTINATION: "${BACKUP_DESTINATION:-}"
+      BACKUP_S3_REGION: "${BACKUP_S3_REGION:-}"
+      BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      BACKUP_S3_ACCESS_KEY: "${BACKUP_S3_ACCESS_KEY:-}"
+      BACKUP_S3_SECRET_KEY: "${BACKUP_S3_SECRET_KEY:-}"
+      BACKUP_S3_SSE: "${BACKUP_S3_SSE:-AES256}"
     volumes:
       - restore-drills:/app/var/restore-drills
       - ./backups-offsite:/backup
